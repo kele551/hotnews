@@ -10976,23 +10976,28 @@ def _warmup():
                     _oss_prewarm(_oss_week_snapshot()[0][:6])
             except Exception as ex:
                 print("[warn] 开源周榜预热失败: %s" % type(ex).__name__)
-            # 【2026-11-12 三修】涨速榜缓存也读回来，重启后首屏第三档不空白。
+            # 【2026-11-28 四榜分工】速榜改吃老仓池：先读回老仓池缓存，再用它的基准
+            # 重算速榜；老仓池本身 6 小时一批，开机这一下不产生外部请求。
             try:
+                _no = _oss_old_load_disk()
+                if _no:
+                    print("[ok] 开源老仓池: 本机缓存载入 %d 条" % _no)
+                    _oss_prewarm(_oss_old_snapshot()[0][:6])
                 _ns = _oss_speed_load_disk()
                 if _ns:
-                    print("[ok] 开源涨速榜: 本机缓存载入 %d 条" % _ns)
-                # 【2026-11-12 十六修】冷启动总是用磁盘基准重算两路派生行，并把两路
-                # 缓存时刻传进去：某路基准确实为空时用它建初始基准，不伪造 now。
-                # 旧版只复用磁盘里 has_speed=False 的旧行，重启必然又是空榜。
-                _m_snap = _oss_snapshot()
-                _w_snap = _oss_week_snapshot()
-                _nsd = _oss_speed_seed(_m_snap[0], _w_snap[0],
-                                       float(_m_snap[1]), float(_w_snap[1]))
+                    print("[ok] 开源速榜: 本机缓存载入 %d 条" % _ns)
+                _o_snap = _oss_old_snapshot()
+                _nsd = _oss_speed_seed(_o_snap[0], float(_o_snap[1]))
                 if _nsd:
-                    print("[ok] 开源涨速榜: 冷启动补齐 %d 条" % _nsd)
+                    print("[ok] 开源速榜: 冷启动补齐 %d 条" % _nsd)
             except Exception as ex:
-                print("[warn] 开源涨速榜预热失败: %s" % type(ex).__name__)
+                print("[warn] 开源速榜预热失败: %s" % type(ex).__name__)
             _kick_oss()
+            # 【2026-11-28】老仓池也跟着热一下（抢不到单飞闸就跳过）。
+            try:
+                _kick_oss_old()
+            except Exception as ex:
+                print("[warn] 开源老仓池预热失败: %s" % type(ex).__name__)
             # 【2026-11-25】本机推荐榜磁盘缓存已在预热最前面读入；这里只 kick 后台补一轮。
             try:
                 _kick_oss_watch()
@@ -12339,6 +12344,27 @@ OSS_SOURCE_ID = "oss-github-stars"
 OSS_SOURCE_LABEL = "GitHub"
 OSS_WINDOW_DAYS = 30       # 「近 30 天新建」这个窗口本身是榜单定义，不是时效妥协
 OSS_LIMIT = 20             # 一屏能扫完的量；再多没人看
+# 【2026-11-28 四榜分工 · 用户「四个榜别重复、侧重点不同」】四档各查各的池子：
+#   月榜：建库 8~30 天（7 天以内整段让给周榜）· 累计星标
+#   周榜：建库 7 天以内 · 日均涨星
+#   速榜：建库 30 天以上的老仓 · 实测净增星/天（不再是周∪月并集重排）
+#   本机：本机锚点 + 用途同类，不限建库时间
+# 池子按建库天数切开，前三档天然不重叠，再用出口那道跨榜去重兜住偶发撞车。
+OSS_MONTH_MIN_AGE = 8        # 月榜起点：建库满 8 天（7 天以内交给周榜）
+OSS_MONTH_MIN_STARS = 1000   # 月榜门槛
+OSS_WEEK_MIN_STARS = 150     # 周榜门槛
+# 老仓池（速榜的候选池）：30 天以前建、近 7 天还在推、累计星标够看
+OSS_OLD_MIN_STARS = 2000
+OSS_OLD_PUSH_DAYS = 7
+OSS_OLD_PER_PAGE = 100
+OSS_OLD_MAX_PAGE = 4         # 每轮换一页，四轮扫 400 条，总星不高但突然爆的老仓也能轮到
+OSS_OLD_TTL = 6 * 3600
+OSS_OLD_FAIL_TTL = 600
+_OSS_OLD_CACHE_FILE = os.path.join(
+    os.getenv("LOCALAPPDATA") or tempfile.gettempdir(), "hotnews", "oss_old_cache.json")
+_OSS_OLD = {"ts": 0.0, "items": [], "note": "", "next_try": 0.0, "page": 1}
+_OSS_OLD_LOCK = threading.Lock()
+_OSS_OLD_BUSY = [False]
 # 【2026-11-13】取候选池时多抓一批再挑：闸门会剔除「站方简介为空」的仓库
 # （见 _oss_items_from_payload 的十五修准入），只按 20 条去取，筛完常常只剩
 # 18~19 条（本机实测月 19 / 周 18 / 速 19）。用户要求三榜都必须是 20 条，
@@ -12477,6 +12503,12 @@ _OSS_BUSY = [False]
 #   两个窗口各自一份内存 + 磁盘缓存、各自的抓取间隔：谁失败都不影响另一个，
 #   30 天榜那条链路（口径 / 6 小时 / 20 条）一个字不改。
 OSS_WEEK_DAYS = 7
+
+# 【2026-11-28 四榜分工】缓存要带「池子身份证」：老版本月榜是「近 30 天新建」
+# （含本周），与新版周榜完全重叠；不认标记的话，升级后第一屏还是旧池子，
+# 出口去重会把月榜砍到十几条（部署后实测 17 条）。标记对不上就当没缓存。
+OSS_POOL_MONTH = "8-30"     # 建库 8~30 天（不含本周）
+OSS_POOL_WEEK = "7"         # 建库 7 天内
 OSS_WEEK_LIMIT = 40              # 【2026-11-13 廿三修】20 → 40：播报频次高于池子容量时必然循环重复，
                                  # 先把候选池扩大，再配合 24h 硬去重与降频（见下）
 OSS_WEEK_TTL = 3600              # 周榜 1 小时一批；30 天榜仍是 6 小时
@@ -12521,11 +12553,15 @@ OSS_SPEED_SEED_TTL = 3 * 60
 OSS_SPEED_BASE_MAX_AGE = 24 * 3600
 _OSS_SPEED_CACHE_FILE = os.path.join(
     os.getenv("LOCALAPPDATA") or tempfile.gettempdir(), "hotnews", "oss_speed_cache.json")
-_OSS_SPEED_PREV = {"week": {"ts": 0.0, "stars": {}},
+# 【2026-11-28 四榜分工】速榜只吃老仓池，基准只留 "old" 这一路；
+# week / month 两键保留，只为旧磁盘缓存能原样读回，不再参与速榜派生。
+_OSS_SPEED_PREV = {"old": {"ts": 0.0, "stars": {}},
+                   "week": {"ts": 0.0, "stars": {}},
                    "month": {"ts": 0.0, "stars": {}}}
 # real_at = 最近一次真值产生时刻；stale = 当前显示的是「最近一次真值」而非本批新增。
 _OSS_SPEED = {"ts": 0.0, "items": [], "note": "", "real": 0,
-              "week_rows": [], "month_rows": [], "real_at": 0.0, "stale": False}
+              "old_rows": [], "week_rows": [], "month_rows": [],
+              "real_at": 0.0, "stale": False}
 _OSS_SPEED_LOCK = threading.Lock()
 
 # 【2026-11-25 自定义关注榜】按本机方向关键词 + 锚定仓库拉的第四档。清单来自本机私有
@@ -12536,6 +12572,9 @@ OSS_WATCH_PER_QUERY = 10
 # 同类延伸：每个锚定仓取前几个主题标签，按 topic: 标签搜同标签开源项目。
 OSS_WATCH_TOPIC_TAGS = 2
 OSS_WATCH_TOPIC_PER_TAG = 6
+# 【2026-11-27 准确性】长期停更的高星老项目不再占榜：非锚定条目最近代码推送超过这个天数
+# 即剔除；锚定仓是本机同类代表，豁免保底。三榜有自己的新建窗口，不传这个参数、不走这道闸。
+OSS_WATCH_INACTIVE_DAYS = 365
 _OSS_WATCH_CACHE_FILE = os.path.join(
     os.getenv("LOCALAPPDATA") or tempfile.gettempdir(), "hotnews", "oss_watch_cache.json")
 _OSS_WATCH = {"ts": 0.0, "items": [], "note": "", "next_try": 0.0, "matched": []}
@@ -12553,13 +12592,41 @@ def _oss_window_date(days=OSS_WINDOW_DAYS, today=None):
     return (base - timedelta(days=max(1, int(days)))).strftime("%Y-%m-%d")
 
 
-def _oss_search_url(days=OSS_WINDOW_DAYS, limit=OSS_LIMIT, today=None):
-    """search 地址。`>` 必须转义成 %3E，GitHub 那边对裸 `>` 的容忍度不稳定，别赌。"""
-    q = "created:>%s" % _oss_window_date(days, today)
+def _oss_search_url(days=OSS_WINDOW_DAYS, limit=OSS_LIMIT, today=None,
+                    min_days=None, min_stars=0, pushed_days=0, offset=0,
+                    older_than_days=None):
+    """search 地址。`>` 必须转义成 %3E，GitHub 那边对裸 `>` 的容忍度不稳定，别赌。
+
+    【2026-11-28 四榜分工】多出四个可选区间参数，让每个榜查自己的池子：
+      · days        —— 建库**晚于**「现在 - days 天」（created:>该日期）
+      · min_days    —— 与 days 一起组成**区间** created:lo..hi（月榜：30 天前 ~ 8 天前），
+                       7 天以内整段留给周榜
+      · older_than_days —— 只收建库**早于**「现在 - N 天」的老仓（created:<该日期），
+                       老仓池用它；注意 GitHub 对两个 created: 是「或」，不是「且」
+      · min_stars   —— 星标门槛（stars:>=N）
+      · pushed_days —— 近 N 天还有代码推送（pushed:>该日期），老仓池用它挡停更仓
+      · offset      —— 翻第几页（1 起），老仓池每轮换页扩大覆盖
+    全部缺省时仍是老口径（只有 created:>N 天前、按星标降序），老调用一处不用改。
+    """
+    # 【2026-11-28 实测】两个 created: 一起写会被 GitHub 当成「或」（实测月榜因此
+    # 退化成全站星标榜，中位建库 1352 天）；区间必须写成 created:lo..hi。
+    if older_than_days:
+        q = ["created:<%s" % _oss_window_date(older_than_days, today)]
+    elif min_days:
+        q = ["created:%s..%s" % (_oss_window_date(days, today),
+                                _oss_window_date(min_days, today))]
+    else:
+        q = ["created:>%s" % _oss_window_date(days, today)]
+    if min_stars and int(min_stars) > 0:
+        q.append("stars:>=%d" % int(min_stars))
+    if pushed_days and int(pushed_days) > 0:
+        q.append("pushed:>%s" % _oss_window_date(pushed_days, today))
     # 【2026-11-13】per_page 取「要显示的条数 + 候选余量」：闸门筛完还要够 20 条。
-    return OSS_SEARCH_URL + "?" + urllib.parse.urlencode(
-        {"q": q, "sort": "stars", "order": "desc",
-         "per_page": max(1, min(100, int(limit) + OSS_POOL_EXTRA))})
+    params = {"q": " ".join(q), "sort": "stars", "order": "desc",
+              "per_page": max(1, min(100, int(limit) + OSS_POOL_EXTRA))}
+    if offset:
+        params["page"] = max(1, int(offset))
+    return OSS_SEARCH_URL + "?" + urllib.parse.urlencode(params)
 
 
 def _oss_created_ts(s):
@@ -12599,7 +12666,7 @@ def _oss_link(u):
     return "%s://%s%s" % (p.scheme, p.netloc.lower(), p.path)
 
 
-def _oss_desc(r, days=OSS_WINDOW_DAYS, zh="", velocity=0):
+def _oss_desc(r, days=OSS_WINDOW_DAYS, zh="", velocity=0, head_extra=""):
     """卡片摘要：**中文打头**，英文简介只做补充。
 
     用户 2026-10-07 定过一次口径（「删除不易读的英文 GitHub 仓库，改用国内源」），
@@ -12614,6 +12681,9 @@ def _oss_desc(r, days=OSS_WINDOW_DAYS, zh="", velocity=0):
     # 「开源月榜」，不再写「近 N 天新建」这种跟按钮对不上的说法。
     _board = "GitHub 开源周榜" if max(1, int(days)) <= 7 else "GitHub 开源月榜"
     bits = [_board]
+    # 【2026-11-28 四榜分工】每档把自己的池子写明，用户一眼看出这屏是什么口径。
+    if head_extra:
+        bits.append(head_extra)
     if lang:
         bits.append(lang)
     if velocity and velocity > 0:
@@ -12642,7 +12712,7 @@ def _oss_topic_of(hay):
 
 def _oss_items_from_payload(payload, days=OSS_WINDOW_DAYS, limit=OSS_LIMIT,
                             today=None, translate=None, velocity=False,
-                            keep_pinned=False):
+                            keep_pinned=False, inactive_days=None, head_extra=""):
     """search 响应 → 卡片条目。
 
     **纯函数**：不发网络请求、不读真实时钟（`today` 可注入）、翻译器由调用方注入
@@ -12718,6 +12788,16 @@ def _oss_items_from_payload(payload, days=OSS_WINDOW_DAYS, limit=OSS_LIMIT,
                 blocked += 1
                 continue
             topic_count[topic] = topic_count.get(topic, 0) + 1
+        # 【2026-11-27 准确性】关注榜剔除长期停更的高星老项目：以最近代码推送为准，超过
+        # inactive_days 未推送的普通条目不进榜；锚定仓是本机同类代表，豁免保底。三榜不传
+        # inactive_days，这道闸不生效。推送时间解析不出时保守视为活跃，不误杀。
+        if inactive_days and not r.get("_pinned"):
+            _push_ts = _oss_created_ts(r.get("pushed_at") or r.get("updated_at"))
+            if _push_ts:
+                _now_ts = (today or datetime.now(CST)).timestamp()
+                if (_now_ts - _push_ts) / 86400.0 > inactive_days:
+                    blocked += 1
+                    continue
         try:
             stars = max(0, int(r.get("stargazers_count") or 0))
         except Exception:
@@ -12766,7 +12846,7 @@ def _oss_items_from_payload(payload, days=OSS_WINDOW_DAYS, limit=OSS_LIMIT,
             "label": OSS_SOURCE_LABEL,
             "cls": OSS_CLS,
             "title": name[:120],
-            "desc": _oss_desc(r, days, zh, vel),
+            "desc": _oss_desc(r, days, zh, vel, head_extra),
             "desc_en": base[:240],
             "link": link,
             "image": OSS_IMAGE_BASE + name,
@@ -12816,6 +12896,11 @@ def _oss_load_disk():
             return 0, ""
         with open(_OSS_CACHE_FILE, "r", encoding="utf-8") as f:
             d = json.load(f)
+        # 【2026-11-28 升级兼容】旧版月榜池子是「近 30 天新建（含本周）」，
+        # 与新版周榜完全重叠；旧缓存留着会让出口去重把月榜砍到十几条。
+        # 认池子标记：对不上就当没有缓存，下一轮重新抓。
+        if d.get("pool") != OSS_POOL_MONTH:
+            return 0, ""
         items = d.get("items") or []
         if not isinstance(items, list) or not items:
             return 0, ""
@@ -12832,7 +12917,8 @@ def _oss_save_disk():
     try:
         os.makedirs(os.path.dirname(_OSS_CACHE_FILE), exist_ok=True)
         with _OSS_LOCK:
-            blob = {"ts": _OSS["ts"], "window": OSS_WINDOW_DAYS, "items": _OSS["items"]}
+            blob = {"ts": _OSS["ts"], "window": OSS_WINDOW_DAYS, "items": _OSS["items"],
+                    "pool": OSS_POOL_MONTH}
         with open(_OSS_CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(blob, f, ensure_ascii=False)
     except Exception as ex:
@@ -12889,7 +12975,11 @@ def _oss_refresh():
     失败 → **保留上一批**（旧榜继续显示，比整栏消失好），记 next_try 节流，返回 -1。
     这里不抛异常：这一栏再难看也不该把抓取线程带崩。
     """
-    url = _oss_search_url()
+    # 【2026-11-28 四榜分工】月榜改池：只收 8~30 天新建（7 天以内整段让给周榜），
+    # 门槛 1000 星。这样月榜与周榜的池子天生不重叠，不用再靠截断名次躲。
+    today = datetime.now(CST)
+    url = _oss_search_url(OSS_WINDOW_DAYS, OSS_LIMIT + 20, today,
+                          min_days=OSS_MONTH_MIN_AGE, min_stars=OSS_MONTH_MIN_STARS)
     _meta = _oss_meta()
     try:
         raw = _fetch(url, timeout=OSS_TIMEOUT, extra_headers=_github_headers())
@@ -12916,8 +13006,9 @@ def _oss_refresh():
         return -1
     use_tr = bool(CONFIG.get("translate", {}).get("enabled", False))
     items = _oss_items_from_payload(
-        payload, today=datetime.now(CST),
-        translate=(_translate_text if use_tr else None))
+        payload, today=today, limit=OSS_LIMIT + 20,
+        translate=(_translate_text if use_tr else None),
+        head_extra="8~30 天新建（不含本周）")
     if not items:
         with _OSS_LOCK:
             _OSS["next_try"] = time.time() + OSS_FAIL_TTL
@@ -12934,13 +13025,8 @@ def _oss_refresh():
     _oss_save_disk()
     _note_src_health(_meta, True, len(items))
     print("[ok] %s: %d 条（窗口 近 %d 天新建 · 星标降序）" % (OSS_CLS, len(items), OSS_WINDOW_DAYS))
-    # 【2026-11-12 三修·实测修】榜单数据一落地就派生涨速榜：题图预热是同步的、
-    # 一张卡可能等十几秒，放在它后面会让第三档白白空一会儿，冷启动实测就撞上了。
-    # 30 天榜走 6 小时这一路自己的基准；派生失败不能把主链路带崩（这一栏是加料）。
-    try:
-        _oss_speed_rebuild("month", items)
-    except Exception as ex:
-        print("[warn] 开源涨速榜派生失败: %s" % type(ex).__name__)
+    # 【2026-11-28 四榜分工】月榜不再派生速榜：速榜改吃老仓池（见 _oss_old_refresh），
+    # 三档各查各的池，别再把月榜条目重排一遍塞进速榜。
     _oss_prewarm(items)           # 后台把首屏那几张题图先取回来（见函数里的实测理由）
     return len(items)
 
@@ -12992,6 +13078,8 @@ def _oss_week_load_disk():
             return 0
         with open(_OSS_WEEK_CACHE_FILE, "r", encoding="utf-8") as f:
             d = json.load(f)
+        if d.get("pool") != OSS_POOL_WEEK:
+            return 0
         items = d.get("items") or []
         if not isinstance(items, list) or not items:
             return 0
@@ -13009,7 +13097,7 @@ def _oss_week_save_disk():
         os.makedirs(os.path.dirname(_OSS_WEEK_CACHE_FILE), exist_ok=True)
         with _OSS_WEEK_LOCK:
             blob = {"ts": _OSS_WEEK["ts"], "window": OSS_WEEK_DAYS,
-                    "items": _OSS_WEEK["items"]}
+                    "items": _OSS_WEEK["items"], "pool": OSS_POOL_WEEK}
         with open(_OSS_WEEK_CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(blob, f, ensure_ascii=False)
     except Exception as ex:
@@ -13622,7 +13710,8 @@ def _oss_week_announce(old_items, new_items):
 def _oss_week_refresh():
     """抓一轮周榜：7 天新建 + 日均涨星降序。失败保留上一批，不抛异常。"""
     today = datetime.now(CST)
-    url = _oss_search_url(OSS_WEEK_DAYS, OSS_WEEK_LIMIT, today)
+    url = _oss_search_url(OSS_WEEK_DAYS, OSS_WEEK_LIMIT, today,
+                          min_stars=OSS_WEEK_MIN_STARS)
     try:
         raw = _fetch(url, timeout=OSS_TIMEOUT, extra_headers=_github_headers())
     except Exception as ex:
@@ -13647,7 +13736,8 @@ def _oss_week_refresh():
     use_tr = bool(CONFIG.get("translate", {}).get("enabled", False))
     items = _oss_items_from_payload(
         payload, days=OSS_WEEK_DAYS, limit=OSS_WEEK_LIMIT, today=today,
-        translate=(_translate_text if use_tr else None), velocity=True)
+        translate=(_translate_text if use_tr else None), velocity=True,
+        head_extra="建库 7 天内")
     if not items:
         with _OSS_WEEK_LOCK:
             _OSS_WEEK["next_try"] = time.time() + OSS_FAIL_TTL
@@ -13667,11 +13757,7 @@ def _oss_week_refresh():
     print("[ok] 开源周榜: %d 条（窗口 近 %d 天新建 · 日均涨星降序）"
           % (len(items), OSS_WEEK_DAYS))
     _oss_week_announce(old_items, items)
-    # 【2026-11-12 三修·实测修】同样先派生、再预热题图，别让图片拖住榜单数据。
-    try:
-        _oss_speed_rebuild("week", items)
-    except Exception as ex:
-        print("[warn] 开源涨速榜派生失败: %s" % type(ex).__name__)
+    # 【2026-11-28】周榜也不再派生速榜（速榜只认老仓池），这里只预热题图。
     # 只预热首屏那 6 张；与 30 天榜共用图片缓存，重叠的仓库不会重复取。
     _oss_prewarm(items[:6])
     return len(items)
@@ -13712,12 +13798,144 @@ def _kick_oss_week(force=False):
     return True
 
 
-# ---------- 开源涨速榜（2026-11-12 三修；第三档，零额外请求） ----------
-# 用户点破「和 7 天周榜会不会重复」：只把周榜那 20 条重排，切过去还是同一批项目。
-# 改成 7 天周榜 ∪ 30 天榜 的并集（两榜上一轮端到端实测零重合），每条按自己
-# 那一路的快照间隔算「净增星 ÷ 间隔小时 × 24 = 星/天」（用户 11-12 要求单位从小时改到天；
-# ×24 是线性换算，排序不变；卡片同时写出真实净增与间隔小时，不冒充等了一整天）。
-# 两路各存一份基准，谁换批谁更新。
+# ---------- 老仓池（2026-11-28 四榜分工：速榜自己的候选池） ----------
+# 旧版速榜是「周榜 ∪ 月榜」并集重排，两档内容跟周榜/月榜高度重合（用户 2026-11-28
+# 直接追问「这个月榜和我的热点新闻的热榜怎么不一样」）。现在速榜只吃这一池：
+# 建库 30 天以上、近 7 天还在推、累计 ≥ 2000 星的老仓库 —— 它跟月榜（8~30 天新建）、
+# 周榜（7 天新建）的池子天然不重叠，四档才真的变成四件事。
+
+
+def _oss_old_refresh():
+    """抓一轮老仓池：建库 30 天以上、近 7 天有推送、累计 ≥ 2000 星，按星标查 100 条。
+
+    每轮换一页（page 1→4 循环），四轮扫 400 条：总星不高但突然爆的老仓也轮得到。
+    抓到就交给 _oss_speed_rebuild("old") 算真实净增；失败保留上一批，不抛异常。
+    """
+    today = datetime.now(CST)
+    with _OSS_OLD_LOCK:
+        page = int(_OSS_OLD.get("page") or 1)
+    url = _oss_search_url(limit=60, today=today,
+                          older_than_days=OSS_WINDOW_DAYS,
+                          min_stars=OSS_OLD_MIN_STARS,
+                          pushed_days=OSS_OLD_PUSH_DAYS, offset=page)
+    try:
+        raw = _fetch(url, timeout=OSS_TIMEOUT, extra_headers=_github_headers())
+    except Exception as ex:
+        raw = None
+        print("[warn] 开源老仓池抓取异常: %s" % type(ex).__name__)
+    if isinstance(raw, tuple):
+        raw = raw[0]
+    if not raw:
+        with _OSS_OLD_LOCK:
+            _OSS_OLD["next_try"] = time.time() + OSS_OLD_FAIL_TTL
+            _OSS_OLD["note"] = "抓取失败，显示上一批"
+        print("[warn] 开源老仓池: 本轮没抓到，保留上一批")
+        return -1
+    try:
+        payload = json.loads(raw.decode("utf-8", "ignore"))
+    except Exception:
+        with _OSS_OLD_LOCK:
+            _OSS_OLD["next_try"] = time.time() + OSS_OLD_FAIL_TTL
+            _OSS_OLD["note"] = "响应解析失败"
+        return -1
+    use_tr = bool(CONFIG.get("translate", {}).get("enabled", False))
+    items = _oss_items_from_payload(
+        payload, days=OSS_WINDOW_DAYS, limit=OSS_SPEED_LIMIT + 10, today=today,
+        translate=(_translate_text if use_tr else None),
+        head_extra="老仓加速（建库 30 天以上）")
+    with _OSS_OLD_LOCK:
+        _OSS_OLD["page"] = 1 if page >= OSS_OLD_MAX_PAGE else page + 1
+    if not items:
+        with _OSS_OLD_LOCK:
+            _OSS_OLD["next_try"] = time.time() + OSS_OLD_FAIL_TTL
+            _OSS_OLD["note"] = "抓到 0 条"
+        print("[warn] 开源老仓池: 抓到 0 条")
+        return 0
+    with _OSS_OLD_LOCK:
+        _OSS_OLD["items"] = items
+        _OSS_OLD["ts"] = time.time()
+        _OSS_OLD["note"] = "实时"
+        _OSS_OLD["next_try"] = 0.0
+    _note_item_hosts(items)
+    _oss_old_save_disk()
+    print("[ok] 开源老仓池: %d 条（建库 30 天以上 · 近 7 天有推送 · 第 %d 页）"
+          % (len(items), page))
+    try:
+        _oss_speed_rebuild("old", items)
+    except Exception as ex:
+        print("[warn] 开源速榜派生失败: %s" % type(ex).__name__)
+    _oss_prewarm(items[:6])
+    return len(items)
+
+
+def _oss_old_load_disk():
+    """上次的老仓池从磁盘读回来（重启后速榜不等下一轮抓取）。"""
+    try:
+        if not os.path.exists(_OSS_OLD_CACHE_FILE):
+            return 0
+        with open(_OSS_OLD_CACHE_FILE, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        items = d.get("items") or []
+        if not isinstance(items, list) or not items:
+            return 0
+        with _OSS_OLD_LOCK:
+            _OSS_OLD["items"] = items
+            _OSS_OLD["ts"] = float(d.get("ts") or 0)
+            _OSS_OLD["page"] = int(d.get("page") or 1)
+            _OSS_OLD["note"] = "本机缓存"
+        return len(items)
+    except Exception:
+        return 0
+
+
+def _oss_old_save_disk():
+    try:
+        os.makedirs(os.path.dirname(_OSS_OLD_CACHE_FILE), exist_ok=True)
+        with _OSS_OLD_LOCK:
+            blob = {"ts": _OSS_OLD["ts"], "page": _OSS_OLD.get("page") or 1,
+                    "items": _OSS_OLD["items"]}
+        with open(_OSS_OLD_CACHE_FILE, "w", encoding="utf-8") as f:
+            json.dump(blob, f, ensure_ascii=False)
+    except Exception as ex:
+        print("[warn] 开源老仓池缓存写盘失败: %s" % type(ex).__name__)
+
+
+def _oss_old_snapshot():
+    with _OSS_OLD_LOCK:
+        return list(_OSS_OLD["items"]), float(_OSS_OLD["ts"])
+
+
+def _kick_oss_old(force=False):
+    """老仓池自己的单飞 + 6 小时闸 + 失败节流；抢不到闸就什么都不做。"""
+    if not OSS_ENABLED:
+        return False
+    now = time.time()
+    with _OSS_OLD_LOCK:
+        if _OSS_OLD_BUSY[0]:
+            return False
+        _short = len(_OSS_OLD["items"]) < OSS_SPEED_LIMIT
+        if not force and not _short and (now - _OSS_OLD["ts"] < OSS_OLD_TTL
+                                         or now < _OSS_OLD["next_try"]):
+            return False
+        _OSS_OLD_BUSY[0] = True
+
+    def _bg():
+        try:
+            _oss_old_refresh()
+        except Exception as ex:
+            print("[warn] 开源老仓池后台异常: %s" % type(ex).__name__)
+        finally:
+            with _OSS_OLD_LOCK:
+                _OSS_OLD_BUSY[0] = False
+
+    threading.Thread(target=_bg, daemon=True).start()
+    return True
+
+
+# ---------- 开源速榜（2026-11-28 四榜分工：只吃老仓池，按真实净增星/天） ----------
+# 【2026-11-28】口径：只收老仓池（建库 30 天以上），每条按两次抓取之间的真实净增
+# 折算「净增星 ÷ 间隔小时 × 24 = 星/天」。单位是用户 11-12 定的「天」；
+# ×24 是线性换算，排序不变；卡片同时写出真实净增与间隔小时，不冒充等了一整天。
 
 
 def _oss_speed_fallback(it, now_ts):
@@ -13770,52 +13988,35 @@ def _oss_speed_measure(items, prev, now_ts, window):
         d["fallback"] = _oss_speed_fallback(d, now_ts)
         tail = (d.get("desc") or "").split("｜", 1)
         suffix = ("｜" + tail[1]) if len(tail) > 1 else ""
+        # 【2026-11-28 四榜分工】速榜只吃老仓池，头一行就写明「老仓加速」，
+        # 别再写「近 N 天新建」——那会让用户以为速榜和周榜/月榜是同一池子。
         if has:
-            head = "GitHub 近 %d 天新建 · 近 %.1f 小时净增 %d 星（折合 %.1f 星/天）" % (
+            head = "GitHub 老仓加速（建库 %d 天以上）· 近 %.1f 小时净增 %d 星（折合 %.1f 星/天）" % (
                 int(window), hours, delta, speed_day)
         else:
-            head = "GitHub 近 %d 天新建 · 首轮暂无对比，暂按日均涨星 %d" % (
-                int(window), d["fallback"])
+            head = "GitHub 老仓加速（建库 %d 天以上）· 首轮暂无对比" % int(window)
         d["desc"] = (head + suffix)[:240]
         rows.append(d)
     return rows
 
 
-def _oss_speed_merge(week_rows, month_rows, limit=OSS_SPEED_LIMIT, keep_rows=None):
-    """两路并集去重 → **只留真实净增且这一批确实涨了星**的 → 按星/天降序。**纯函数**。
+def _oss_speed_merge(old_rows, limit=OSS_SPEED_LIMIT, keep_rows=None):
+    """老仓池的净增行 → **只留真实涨了星**的 → 按星/天降序。**纯函数**。
 
-    同一个仓库两路都出现时优先留 7 天周榜那条（它更新得更勤）。
-
-    【2026-11-12 十一修 · 用户「速榜和周榜内容又高度重叠 / 都是待对比」】
-    十修把首轮回退成「周榜∪月榜按日均涨星排」，和周榜同一套算法、同一批项目，
-    于是速榜变成周榜的复制品，还挂满「待对比」标签。用户重新拍板「只认真实净增」：
-      · 只留 has_speed=True 且 delta>0 的条目 —— 即上一批到这一批**真的涨了星**的；
-      · delta=0（这批没涨）也不摆，避免「净增 0 星/天」的空榜凑数；
-      · 一条都没有 → 返回空榜，页面写「正在积累首批对比数据」，绝不拿日均涨星
-        这个平均数冒充排名（那正是与周榜重叠的根源）。
-    这样速榜的排序依据（最近一个换批间隔的真实净增）与周榜（建库至今日均）、
-    月榜（累计星标）三者互不相同，内容自然错开。
+    【2026-11-28 四榜分工】旧版是「周榜 ∪ 月榜」并集重排，等于把前两档再排一遍，
+    用户一眼看出「怎么和月榜/周榜是同一批」。现在只吃老仓池：
+      · 只留 has_speed=True 且 delta>0 —— 上一批到这一批真的涨了星的；
+      · delta=0（这批没涨）不摆，避免「净增 0 星/天」凑数；
+      · 一条都没有 → 空榜，页面写「正在积累首批对比数据」，绝不拿日均涨星冒充。
     """
-    seen, rows = set(), []
-    for r in list(week_rows or []) + list(month_rows or []):
-        if not isinstance(r, dict):
-            continue
-        k = (r.get("title") or "").lower()
-        if not k or k in seen:
-            continue
-        seen.add(k)
-        rows.append(dict(r))
-
-    # 真实净增且这一批确实涨了星；没有真值就整档留空，不掺任何平均数。
-    rows = [x for x in rows
-            if x.get("has_speed") and int(x.get("delta") or 0) > 0]
+    rows = [dict(r) for r in (old_rows or [])
+            if isinstance(r, dict) and r.get("has_speed")
+            and int(r.get("delta") or 0) > 0]
     rows.sort(key=lambda x: (-float(x.get("speed") or 0),
                              -int(x.get("stars") or 0),
                              (x.get("title") or "").lower()))
     out = rows[:max(1, int(limit))]
-    # 【2026-11-13】本批真值不够 20 条时，用上一次真值里还成立的行补位 ——
-    # 它们同样是「真实净增」的观测结果，只是测量时刻早一批。用户要求三榜都 20 条，
-    # 宁可把上一批的真值接在后面，也不摆 0 星/天的空位或日均冒充。
+    # 本批真值不够时，用上一次真值里还成立的行补位 —— 同样是真实观测结果。
     if keep_rows and len(out) < int(limit):
         _have = {(x.get("title") or "").lower() for x in out}
         for r in list(keep_rows or []):
@@ -13834,7 +14035,6 @@ def _oss_speed_merge(week_rows, month_rows, limit=OSS_SPEED_LIMIT, keep_rows=Non
         r["rank"] = i
     return out
 
-
 def _oss_speed_normalize(rows):
     """旧版缓存（写的是「星/小时」、没有 speed_day）读回后补齐星/天展示字段与文案。
 
@@ -13845,6 +14045,12 @@ def _oss_speed_normalize(rows):
     out = []
     for it in (rows or []):
         if not isinstance(it, dict):
+            continue
+        # 【2026-11-28 升级兼容】老版本速榜吃的是「近 7 天新建」池子，缓存里存着
+        # 一大批周榜仓库。这版池子换成老仓（建库 30 天以上），旧行留着会：
+        # ① 卡片还写「近 7 天新建」；② 出口去重把它们当速榜占位，把周榜砍到十几条。
+        # 所以读回时只认描述里带「老仓加速」的行，旧池行一律丢弃（等于从零积累）。
+        if "老仓加速" not in (it.get("desc") or ""):
             continue
         d = dict(it)
         if "speed_day" not in d:
@@ -13866,7 +14072,7 @@ def _oss_speed_normalize(rows):
 
 
 def _oss_speed_load_disk():
-    """上次派生出的涨速榜 + 两路当前条目 + 两路星标基准，一起读回来（跨重启不断档）。"""
+    """上次派生出的速榜 + 老仓池星标基准，一起读回来（跨重启不断档）。"""
     global _OSS_SPEED_PREV
     try:
         if not os.path.exists(_OSS_SPEED_CACHE_FILE):
@@ -13876,26 +14082,16 @@ def _oss_speed_load_disk():
         items = _oss_speed_normalize(d.get("items") or [])
         if not isinstance(items, list):
             return 0
-        # 【2026-11-12 十一修】旧缓存里可能留着十修写下的「待对比」观察行
-        # （has_speed=False / delta=0）。新版速榜只认真实净增，读盘时直接滤掉，
-        # 免得用户升级 / 重启后还看见一屏「待对比」。
+        # 旧缓存里可能留着「待对比」观察行（has_speed=False / delta=0），直接滤掉。
         items = [x for x in items
                  if x.get("has_speed") and int(x.get("delta") or 0) > 0]
-        # 【十一修 · 关键】基准必须**先于** items 空判断恢复。旧代码在 items 为空时
-        # 直接 return 0，磁盘里辛苦攒下的 prev_week/prev_month 星标快照一个都读不回来，
-        # 于是每次重启 seed 又拿空基准重算 —— 这就是「真值永远回不来」的根因。
-        # 现在哪怕这一档一条真值都没有，也把两路基准与派生行原样载回内存，
-        # 下一次换批立刻能算出真实净增。
-        _pw = d.get("prev_week") or {}
-        _pm = d.get("prev_month") or {}
-        if not items and not (_pw.get("stars") or _pm.get("stars")):
+        # 【关键】基准必须先于 items 空判断恢复，否则重启后又拿空基准重算。
+        _po = d.get("prev_old") or {}
+        if not items and not (_po.get("stars") or {}):
             return 0
         with _OSS_SPEED_LOCK:
             _OSS_SPEED["items"] = items
             _OSS_SPEED["ts"] = float(d.get("ts") or 0)
-            # 【十六修】磁盘里存着「最近一次真值」时，stale / real_at 原样恢复；
-            # note 按统一口径重写，旧缓存里「正在积累 / 待对比」这类文案不能
-            # 跟着真值一起显示，否则用户会以为这一档还是没数据。
             _OSS_SPEED["stale"] = bool(d.get("stale")) and bool(items)
             _OSS_SPEED["note"] = (
                 ("最近一次真实净增（本批暂无新增）" if _OSS_SPEED["stale"]
@@ -13904,17 +14100,12 @@ def _oss_speed_load_disk():
             _OSS_SPEED["real"] = len(items)
             _OSS_SPEED["real_at"] = float(d.get("real_at") or
                                           (d.get("ts") if items else 0) or 0)
-            _OSS_SPEED["week_rows"] = _oss_speed_normalize(d.get("week_rows") or [])
-            _OSS_SPEED["month_rows"] = _oss_speed_normalize(d.get("month_rows") or [])
-            _OSS_SPEED_PREV = {
-                "week": {"ts": float(_pw.get("ts") or 0),
-                         "stars": _pw.get("stars") or {}},
-                "month": {"ts": float(_pm.get("ts") or 0),
-                          "stars": _pm.get("stars") or {}}}
+            _OSS_SPEED["old_rows"] = _oss_speed_normalize(d.get("old_rows") or [])
+            _OSS_SPEED_PREV["old"] = {"ts": float(_po.get("ts") or 0),
+                                      "stars": _po.get("stars") or {}}
         return len(items)
     except Exception:
         return 0
-
 
 def _oss_speed_save_disk():
     try:
@@ -13924,15 +14115,12 @@ def _oss_speed_save_disk():
                     "note": _OSS_SPEED["note"], "real": _OSS_SPEED["real"],
                     "real_at": _OSS_SPEED.get("real_at", 0.0),
                     "stale": bool(_OSS_SPEED.get("stale")),
-                    "week_rows": _OSS_SPEED["week_rows"],
-                    "month_rows": _OSS_SPEED["month_rows"],
-                    "prev_week": _OSS_SPEED_PREV["week"],
-                    "prev_month": _OSS_SPEED_PREV["month"]}
+                    "old_rows": _OSS_SPEED.get("old_rows") or [],
+                    "prev_old": _OSS_SPEED_PREV.get("old") or {}}
         with open(_OSS_SPEED_CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(blob, f, ensure_ascii=False)
     except Exception as ex:
-        print("[warn] 开源涨速榜缓存写盘失败: %s" % type(ex).__name__)
-
+        print("[warn] 开源速榜缓存写盘失败: %s" % type(ex).__name__)
 
 def _oss_speed_snapshot():
     with _OSS_SPEED_LOCK:
@@ -14307,7 +14495,7 @@ def _oss_watch_refresh():
     items = _oss_items_from_payload(
         {"items": raw_rows}, days=OSS_WINDOW_DAYS, limit=OSS_WATCH_LIMIT,
         today=datetime.now(CST), translate=(_translate_text if use_tr else None),
-        keep_pinned=True)
+        keep_pinned=True, inactive_days=OSS_WATCH_INACTIVE_DAYS)
     # 锚定条目保底入选（构造时已留位）；整榜统一按累计星标降序，锚定不占固定前排。
     items.sort(key=lambda x: (-int(x.get("stars") or 0), str(x.get("title") or "").lower()))
     items = items[:OSS_WATCH_LIMIT]
@@ -14371,36 +14559,30 @@ def _oss_watch_snapshot():
 
 
 def _oss_speed_rebuild(channel, items):
-    """某一路榜单换批成功 → 用基准算这一路的真实净增，再与另一路合并成速榜。
+    """老仓池换批 → 用基准算真实净增，重排速榜。
 
-    【2026-11-12 十六修 · 修「速榜恒空」】旧版每次换批都无条件把星标基准推进到
-    「刚抓的这一批」，而 GitHub 星标 15 分钟内常常一颗不动（本机实测 20 条里
-    16 条不变、仅 1 条 +3），于是 delta 恒为 0、速榜被反复清空 —— 日志里真值
-    出现一次，下一批就没了。现在：
-      · 基准按 OSS_SPEED_BASE_MAX_AGE（24 小时）滚动，**不随零净增批次推进**，
-        让窗口内的真实净增累积到能观测到；满 24 小时才换基准，不拖成长期平均数；
-      · 基准为空（首轮 / 该路第一次换批）时用本批建立，不伪造真值；
-      · 本批一条真值都没有时**不清空速榜**，保留最近一次真值并标 stale，
-        写明「本批暂无新增，显示最近一次真实净增」，绝不摆观察榜 / 平均数。
+    【2026-11-28】channel 只认 "old"（池子换了）；月榜/周榜换批不再喂速榜。
+    基准推进规则沿用十六修：零净增批次不推进、满 24 小时才换、本批没真值
+    保留最近一次真值并标 stale，绝不摆观察榜 / 平均数。
     """
     global _OSS_SPEED_PREV
-    if channel not in ("week", "month"):
+    if channel != "old":
         return 0
     now = time.time()
-    win = OSS_WEEK_DAYS if channel == "week" else OSS_WINDOW_DAYS
+    win = OSS_WINDOW_DAYS
     with _OSS_SPEED_LOCK:
-        prev = _OSS_SPEED_PREV[channel] or {}
+        prev = _OSS_SPEED_PREV.get("old") or {}
         pts = float(prev.get("ts") or 0)
         measured = _oss_speed_measure(items, prev, now, win)
-        _OSS_SPEED[channel + "_rows"] = measured
-        rows = _oss_speed_merge(_OSS_SPEED["week_rows"], _OSS_SPEED["month_rows"], keep_rows=_OSS_SPEED["items"], limit=OSS_SPEED_LIMIT + 10)
-        # 基准只在「首轮建立」「本路确实观测到涨星」「窗口满 24 小时」时推进；
-        # 零净增批次一律不推进，让净增继续累积到下一批，而不是每批把 delta 抹成 0。
+        _OSS_SPEED["old_rows"] = measured
+        rows = _oss_speed_merge(measured, keep_rows=_OSS_SPEED["items"],
+                                limit=OSS_SPEED_LIMIT + 10)
+        # 基准只在「首轮建立」「本批确实观测到涨星」「窗口满 24 小时」时推进。
         gained = any(x.get("has_speed") and int(x.get("delta") or 0) > 0
                      for x in measured)
         if not pts or not (prev.get("stars") or {}) or gained \
                 or (now - pts) >= OSS_SPEED_BASE_MAX_AGE:
-            _OSS_SPEED_PREV[channel] = {
+            _OSS_SPEED_PREV["old"] = {
                 "ts": now,
                 "stars": {x.get("title"): int(x.get("stars") or 0)
                           for x in (items or []) if x.get("title")}}
@@ -14412,7 +14594,6 @@ def _oss_speed_rebuild(channel, items):
             _OSS_SPEED["stale"] = False
             _OSS_SPEED["note"] = "真实净增"
         else:
-            # 本批没涨星：保留最近一次真值，如实标注，不清空、不摆观察榜。
             _OSS_SPEED["stale"] = bool(_OSS_SPEED["items"])
             _OSS_SPEED["real"] = len(_OSS_SPEED["items"])
             _OSS_SPEED["note"] = ("最近一次真实净增（本批暂无新增）"
@@ -14422,36 +14603,29 @@ def _oss_speed_rebuild(channel, items):
         stale = bool(_OSS_SPEED["stale"])
     _note_item_hosts(shown)
     _oss_speed_save_disk()
-    print("[ok] 开源涨速榜: %d 条真实净增%s（按最近窗口净增排，基准不随空批推进）"
+    print("[ok] 开源速榜（老仓加速）: %d 条真实净增%s（按最近窗口净增排，基准不随空批推进）"
           % (len(shown), " · 本批暂无新增，保留最近一次" if stale else ""))
     return len(shown)
 
+def _oss_speed_seed(old_items, old_ts=0.0):
+    """冷启动：用磁盘已恢复的老仓基准 + 刚读回的老仓池**重算**，不复用旧的观察行。
 
-def _oss_speed_seed(month_items, week_items, month_ts=0.0, week_ts=0.0):
-    """冷启动：用磁盘已恢复的基准 + 刚读回的两榜**重算**，不复用旧的「待对比」行。
-
-    【2026-11-12 十六修】旧版 seed 只在派生行缺失时才 measure，磁盘里存着一批
-    has_speed=False 的旧行就原样复用 —— 于是每次重启都必然是空榜，用户看到
-    「一直打不开」。现在无条件用磁盘基准重算两路派生行；某路基准确实为空时，
-    用该路缓存时刻建立初始基准（不伪造 now），下一次换批就能算出真实净增。
-    重算后没有真值也**不清空**磁盘里保留的最近一次真值，只标 stale。
+    基准为空时用该池缓存时刻建立初始基准（不伪造 now），下一次换批就能算真值；
+    重算后没有真值也不清空磁盘里保留的最近一次真值，只标 stale。
     """
     now = time.time()
     with _OSS_SPEED_LOCK:
         kept = list(_OSS_SPEED["items"])
-        for ch, its, cts in (("week", week_items, week_ts),
-                             ("month", month_items, month_ts)):
-            prev = _OSS_SPEED_PREV.get(ch) or {}
-            if not (prev.get("stars") or {}):
-                _OSS_SPEED_PREV[ch] = {
-                    "ts": float(cts or 0) or now,
-                    "stars": {x.get("title"): int(x.get("stars") or 0)
-                              for x in (its or []) if x.get("title")}}
-        _OSS_SPEED["week_rows"] = _oss_speed_measure(
-            week_items, _OSS_SPEED_PREV["week"], now, OSS_WEEK_DAYS)
-        _OSS_SPEED["month_rows"] = _oss_speed_measure(
-            month_items, _OSS_SPEED_PREV["month"], now, OSS_WINDOW_DAYS)
-        rows = _oss_speed_merge(_OSS_SPEED["week_rows"], _OSS_SPEED["month_rows"], keep_rows=_OSS_SPEED["items"], limit=OSS_SPEED_LIMIT + 10)
+        prev = _OSS_SPEED_PREV.get("old") or {}
+        if not (prev.get("stars") or {}):
+            _OSS_SPEED_PREV["old"] = {
+                "ts": float(old_ts or 0) or now,
+                "stars": {x.get("title"): int(x.get("stars") or 0)
+                          for x in (old_items or []) if x.get("title")}}
+        _OSS_SPEED["old_rows"] = _oss_speed_measure(
+            old_items, _OSS_SPEED_PREV["old"], now, OSS_WINDOW_DAYS)
+        rows = _oss_speed_merge(_OSS_SPEED["old_rows"], keep_rows=kept,
+                                limit=OSS_SPEED_LIMIT + 10)
         if rows:
             _OSS_SPEED["items"] = rows
             _OSS_SPEED["ts"] = now
@@ -14469,9 +14643,37 @@ def _oss_speed_seed(month_items, week_items, month_ts=0.0, week_ts=0.0):
         stale = bool(_OSS_SPEED["stale"])
     _note_item_hosts(shown)
     _oss_speed_save_disk()
-    print("[ok] 开源涨速榜: 冷启动按磁盘基准重算，真实净增 %d 条%s"
+    print("[ok] 开源速榜: 冷启动按老仓基准重算，真实净增 %d 条%s"
           % (len(shown), "（本批暂无新增，保留最近一次）" if stale else ""))
     return len(shown)
+
+def _oss_dedupe(*boards):
+    """跨榜去重：**一个仓库一轮只能上一条榜**，按给定顺序领（本机 > 速 > 周 > 月）。
+
+    参数是若干 (榜名, 行列表, 上限)。返回 {榜名: 行列表}：被前一条榜领走的仓库
+    从后面的榜剔除并顺延补位、名次重排，条数不缩水。
+    纯函数，只改行的副本（rank / dedup_into），不动入参。
+
+    【2026-11-28 四榜分工】池子已按建库天数切开（月 8~30 天 / 周 ≤7 天 / 速 >30 天），
+    这一层是兜底：本机榜不限建库时间，跟三档都可能撞上；被领走的那条只在
+    优先级更高的一档出现，低优先档顺延下一条。
+    """
+    seen, out = set(), {}
+    for name, rows, limit in boards:
+        keep = []
+        for r in list(rows or []):
+            if not isinstance(r, dict):
+                continue
+            k = (r.get("title") or "").lower()
+            if not k or k in seen:
+                continue
+            seen.add(k)
+            d = dict(r)
+            d["dedup_into"] = name
+            d["rank"] = len(keep) + 1
+            keep.append(d)
+        out[name] = keep[:max(0, int(limit))]
+    return out
 
 
 @app.get("/api/oss")
@@ -14482,6 +14684,8 @@ def api_oss():
     前端拿不到条目就把这一栏整块收起 —— 这一栏是加料，不该在任何情况下报错。
     """
     _kick_oss()
+    # 【2026-11-28】速榜自己的池子（老仓加速）单独一条后台通道，抢不到闸就跳过。
+    _kick_oss_old()
     _kick_oss_watch()
     items, ts, note = _oss_snapshot()
     week_items, week_ts, week_note = _oss_week_snapshot()
@@ -14495,12 +14699,21 @@ def api_oss():
     # 的卡片直接不列，名次连续重排。只增字段 / 只减空白卡，磁盘缓存不受影响。
     # 【2026-11-13】出口先按"有中文简介"筛，再按各榜上限截 —— 候选池故意多备 10 条，
     # 这样筛掉的 1~2 条不会让榜单变成 18/19 条（用户要求三榜严格 20）。
-    items = _oss_display_rows(items)[:OSS_LIMIT]
-    # 【2026-11-13 廿三修】缓存/播报候选扩到 40 条，但**页面仍只列 20 条** ——
-    # 三榜严格 20 是用户 10-25 定死的展示口径，扩池只为让播报有得轮换。
-    week_items = _oss_display_rows(week_items)[:OSS_LIMIT]
-    speed_items = _oss_display_rows(speed_items)[:OSS_LIMIT]
-    watch_items = _oss_display_rows(watch_items)[:OSS_WATCH_LIMIT]
+    # 【2026-11-28 四榜分工】出口先跨榜去重，再按各档上限截：
+    # 本机 > 速 > 周 > 月，一个仓库一轮只出现一次，被领走的顺延补位。
+    # 候选都多备 10~20 条，去重之后仍然严格 20 条（三榜 20 是用户 10-25 定死的口径）。
+    items = _oss_display_rows(items)[:OSS_LIMIT + 20]
+    week_items = _oss_display_rows(week_items)[:OSS_LIMIT + 20]
+    speed_items = _oss_display_rows(speed_items)[:OSS_LIMIT + 20]
+    watch_items = _oss_display_rows(watch_items)[:OSS_WATCH_LIMIT + 10]
+    _dd = _oss_dedupe(("watch", watch_items, OSS_WATCH_LIMIT),
+                      ("speed", speed_items, OSS_SPEED_LIMIT),
+                      ("week", week_items, OSS_LIMIT),
+                      ("month", items, OSS_LIMIT))
+    watch_items = _dd["watch"]
+    speed_items = _dd["speed"]
+    week_items = _dd["week"]
+    items = _dd["month"]
     _note_item_hosts(items)
     _note_item_hosts(week_items)
     _note_item_hosts(speed_items)

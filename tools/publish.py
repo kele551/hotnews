@@ -490,26 +490,120 @@ def git_push_branch():
 
 
 # ---------- 发行版 ----------
-def sync_github(ver, assets, notes_file):
+# 2026-11-26 定性：上一轮 Release 备注报的 HTTP 500 是 GitHub 服务端 / 本机到 API 段的**间歇 5xx**，
+# 与备注多行、中文、· 或 CRLF 无关（同一份 283 字符多行中文备注事后 PATCH 正常上、回读逐字一致）。
+# 所以不靠猜文本：5xx 退避重试 → gh 全败走 REST 兜底 → 发完回读 body 逐字比对。
+_RETRYABLE_5XX = re.compile(r'\b(500|502|503|504)\b|Internal Server Error|Bad Gateway|'
+                             r'Service Unavailable|Gateway Timeout', re.I)
+
+
+def _gh_with_retry(args, what, tries=3):
+    """gh 调用；命中间歇 5xx 就退避重试，4xx（令牌/参数问题）不重试。返回最后一次 (code, out)。"""
+    delays = (3, 8, 15)
+    for attempt in range(1, tries + 1):
+        code, out = _gh(args)
+        if code == 0:
+            return code, out
+        if attempt < tries and _RETRYABLE_5XX.search(out):
+            print('   ⚠ %s 第 %d 次遇 5xx，%d s 后重试' % (what, attempt, delays[attempt - 1]))
+            time.sleep(delays[attempt - 1])
+            continue
+        return code, out
+    return code, out
+
+
+def _rest_release_notes(tag, notes):
+    """gh 全败后的 REST 兜底：Release 已存在就 PATCH body，不存在就 POST 建（只带备注）。
+
+    令牌取自 gh 本机登录态（_gh_token）；只写 api.github.com，直连优先，口径与验真下载一致。
+    返回 (是否成功, 说明)。
+    """
+    tok = _gh_token()
+    if not tok:
+        return False, '拿不到 gh 登录态令牌，无法走 REST 兜底'
+    base = 'https://api.github.com/repos/%s/releases' % GH_REPO
+    hd = {'Accept': 'application/vnd.github+json',
+          'Authorization': 'token ' + tok,
+          'Content-Type': 'application/json; charset=utf-8'}
+    raw = _download(base + '/tags/' + quote(tag), 60, 1, hd, deadline=60,
+                    label='发行元数据(REST兜底)')
+    rel = json.loads(raw.decode('utf-8', 'replace')) if raw else {}
+    body = json.dumps({'body': notes}).encode('utf-8')
+    if rel.get('id'):
+        url, method = '%s/%d' % (base, rel['id']), 'PATCH'
+    else:
+        url, method = base, 'POST'
+    req = _rq.Request(url, data=body, headers=hd, method=method)
+    op = _rq.build_opener(_rq.ProxyHandler({}))
+    if VERIFY_PROXY and 'github' in url:
+        op = _rq.build_opener(_rq.ProxyHandler({'http': VERIFY_PROXY, 'https': VERIFY_PROXY}))
+    try:
+        with op.open(req, timeout=60) as r:
+            return 200 <= r.status < 300, 'REST %s -> HTTP %d' % (method, r.status)
+    except Exception as e:
+        return False, 'REST 兜底失败: %s' % str(e)[:200]
+
+
+def _release_body(tag):
+    """回读线上 Release 的备注 body；读不到返回 None（状态不明，按 fail-closed 处理）。"""
+    raw = _download('https://api.github.com/repos/%s/releases/tags/%s' % (GH_REPO, tag),
+                    60, 1, {'Accept': 'application/vnd.github+json'}, deadline=60,
+                    label='回读备注')
+    if not raw:
+        return None
+    try:
+        return json.loads(raw.decode('utf-8', 'replace')).get('body')
+    except Exception:
+        return None
+
+
+def sync_github(ver, assets, notes_file, notes):
     """GitHub 侧走 gh.exe（本机登录态自己挑线路），不用 github.com 的 git 端口。
 
     两个写死的坑：
       · `release create` **不能带 --target**：tag 已经 push 上去了，带了会报 already exists；
       · 附件名必须 ASCII 且带版本号（hotnews-vX.Y.Z.exe），中文名传上去会被破坏，
         老用户按名字取就 404 —— 清单 url 里那一段与附件名必须一字不差。
+
+    备注加固（2026-11-26）：create/edit 遇间歇 5xx 退避重试；gh 全败走 REST 兜底；
+    已存在的发行版也要补一次备注（之前 create 报 already exists 后直接跳过，残缺备注留在线上）；
+    最后回读 body 与本地 notes 逐字比对，不一致就报错，不静默放行。
     """
     tag = 'v%s' % ver
-    code, out = _gh(['release', 'create', tag, '--title', tag,
-                     '--notes-file', str(notes_file), '--repo', GH_REPO])
-    if code != 0 and 'already exists' not in out.lower():
-        raise RuntimeError('gh release create 失败: %s' % out.strip()[-400:])
+    nf = str(notes_file)
+
+    code, out = _gh_with_retry(['release', 'create', tag, '--title', tag,
+                                '--notes-file', nf, '--repo', GH_REPO], 'create Release')
+    exists = 'already exists' in out.lower()
+    if code != 0 and not exists:
+        ok, msg = _rest_release_notes(tag, notes)
+        if not ok:
+            raise RuntimeError('gh release create 失败且 REST 兜底也失败: %s' % msg)
+        print('   gh 建版遇 5xx，已由 REST 兜底处理: %s' % msg)
+    elif code != 0:
+        print('   GitHub 发行版已存在, 继续补附件与备注')
+
+    # 已存在（或新建后）都确保备注写全：上一轮 create 已存在时直接跳过，残缺备注留在线上。
+    code, out = _gh_with_retry(['release', 'edit', tag, '--notes-file', nf,
+                                '--repo', GH_REPO], 'edit 备注')
     if code != 0:
-        print('   GitHub 发行版已存在, 继续补附件')
+        ok, msg = _rest_release_notes(tag, notes)
+        if not ok:
+            raise RuntimeError('gh release edit 备注失败且 REST 兜底也失败: %s' % msg)
+        print('   gh 写备注遇 5xx，已由 REST 兜底处理: %s' % msg)
+
     code, out = _gh(['release', 'upload', tag, '--clobber'] +
                     [str(a) for a in assets] + ['--repo', GH_REPO])
     if code != 0:
         raise RuntimeError('gh release upload 失败: %s' % out.strip()[-400:])
-    print('⑥ GitHub 代码 / tag / Release / 附件 已同步')
+
+    body = _release_body(tag)
+    if body is None:
+        raise RuntimeError('回读 Release 备注失败，线上状态不明 —— 请人工打开发行页核对备注')
+    if (body or '').strip() != (notes or '').strip():
+        raise RuntimeError('Release 备注与本地不一致（线上 %d 字符 / 本地 %d 字符），'
+                           '不静默放行，请人工核对发行页' % (len(body or ''), len(notes or '')))
+    print('⑥ GitHub 代码 / tag / Release / 附件 / 备注 已同步')
 
 
 def _gh(args):
@@ -897,8 +991,9 @@ def cmd_release(ver, skip_build=False, notes_file=None, with_github=False):
     nf = notes_file
     if not nf:
         nf = REPO_DIR / '_notes.md'
-        nf.write_text(notes or ('v%s' % ver), encoding='utf-8')
-    sync_github(ver, assets, nf)
+        # 写原始字节：Windows 的 text mode 会把 \n 转成 \r\n，备注落盘必须保持 LF + UTF-8 无 BOM。
+        nf.write_bytes((notes or ('v%s' % ver)).encode('utf-8'))
+    sync_github(ver, assets, nf, notes)
     if not notes_file and Path(nf).exists():
         Path(nf).unlink()
     print('⑥ GitHub Release + 附件 已同步')

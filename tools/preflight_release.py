@@ -813,6 +813,10 @@ if _sv is not None:
         check('流水线写 pages_url 并把产物入 docs',
               'PAGES_BASE' in _pub_src and 'pages_url' in _pub_src and 'stage_pages_assets' in _pub_src)
         check('gitignore 放行 docs 下当前版 exe', '!docs/*.exe' in _gi_src)
+        check('Release 备注链路：5xx 重试 + REST 兜底 + 回读比对 + LF 落盘 + 已存在补备注',
+              all(k in _pub_src for k in ('_gh_with_retry', '_rest_release_notes', '_release_body',
+                                           'write_bytes'))
+              and "'release', 'edit'" in _pub_src)
     except Exception as _e:
         check('Pages 线路静态配对照可执行', False, '%s: %s' % (type(_e).__name__, _e))
 

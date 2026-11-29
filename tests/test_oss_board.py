@@ -58,7 +58,10 @@ WANT_FUNCS = {"_clean", "_oss_window_date", "_oss_search_url", "_oss_created_ts"
               "_oss_watch_config", "_oss_watch_snapshot", "_oss_watch_pick",
               "_oss_installed_map", "_oss_installed_programs",
               "_oss_watch_topics", "_oss_watch_topic_search", "_oss_better_peer",
-              "_github_token", "_github_headers"}
+              "_github_token", "_github_headers",
+              # 【2026-11-28 四榜分工】速榜自己的老仓池 + 出口跨榜去重
+              "_oss_old_refresh", "_oss_old_load_disk", "_oss_old_save_disk",
+              "_oss_old_snapshot", "_kick_oss_old", "_oss_dedupe"}
 WANT_CONSTS = {"OSS_ENABLED", "OSS_CLS", "OSS_SOURCE_ID", "OSS_SOURCE_LABEL",
                "OSS_WINDOW_DAYS", "OSS_LIMIT", "OSS_POOL_EXTRA", "OSS_TTL", "OSS_FAIL_TTL",
                "OSS_SEARCH_URL", "OSS_IMAGE_BASE", "OSS_AVATAR_HOST", "OSS_NAME_RX", "_OSS_BLOCK_RX",
@@ -72,7 +75,9 @@ WANT_CONSTS = {"OSS_ENABLED", "OSS_CLS", "OSS_SOURCE_ID", "OSS_SOURCE_LABEL",
                "_GH_BADGE_PNG_B64", "SOURCES",
                "OSS_WATCH_TTL", "OSS_WATCH_LIMIT", "OSS_WATCH_PER_QUERY",
                "OSS_WATCH_TOPIC_TAGS", "OSS_WATCH_TOPIC_PER_TAG",
-               "_OSS_INSTALLED_MAP", "_OSS_FALLBACK_MAP"}
+               "_OSS_INSTALLED_MAP", "_OSS_FALLBACK_MAP",
+               "OSS_MONTH_MIN_AGE", "OSS_MONTH_MIN_STARS", "OSS_WEEK_MIN_STARS",
+               "OSS_OLD_MIN_STARS", "OSS_OLD_PUSH_DAYS", "OSS_OLD_TTL"}
 
 CST = timezone(timedelta(hours=8))
 # 全程钉死这一天：跨天跑测试不许变绿变红（口径断言要的是"30 天前那个日期"，不是"今天"）
@@ -141,7 +146,7 @@ def repo(name, stars, created="2026-10-05T09:12:33Z", desc="A tiny thing", lang=
          "stargazers_count": stars, "forks_count": kw.get("forks", stars // 10),
          "created_at": created, "description": desc, "language": lang,
          "topics": kw.get("topics", []), "archived": kw.get("archived", False)}
-    for k in ("fork", "is_template", "owner", "_pinned"):
+    for k in ("fork", "is_template", "owner", "_pinned", "pushed_at", "updated_at"):
         if k in kw:
             r[k] = kw[k]
     return r
@@ -542,82 +547,68 @@ def main():
     check_true("默认落在周榜", 'state.ossTab = "week"' in idx)
     check_true("月榜按钮只在当前 tab=month 时高亮（切本机档不再连带点亮月榜）",
                'data-osstab="month" class="${(_ossA.tab === "month") ? "on" : ""}"' in idx)
-    check_true("开源栏标题按栏目叫周榜/速榜/月榜，不写「近 N 天新建」",
-               "开源周榜 · 按日均涨星排" in idx and "开源速榜 · 按真实净增星/天排" in idx
-               and "开源月榜 · 按累计星标排" in idx
+    check_true("开源栏标题按栏目叫周榜/速榜/月榜，并把各档池子写清",
+               "开源周榜 · 建库 7 天内，按日均涨星排" in idx
+               and "开源速榜 · 老仓加速（建库 30 天以上），按真实净增星/天排" in idx
+               and "开源月榜 · 建库 8~30 天，按累计星标排" in idx
                and "开源热榜 · GitHub 近" not in idx)
     check_true("空档按 8 秒快速补拉", "OSS_WEEK_RETRY < 10" in idx)
     check_true("空档提示写明正在抓取", "周榜正在抓取" in idx)
 
-    print("---- 8d) 第三档「涨速榜」（2026-11-12 三修）：两榜并集 / 星每天 / 气泡提示下线")
-    # 用户点破「和 7 天周榜会不会重复」：只把周榜 20 条重排等于白加一档。
-    # 下面钉死：候选是两榜并集、每条按自己那一路的间隔算速度、首轮不冒充真值。
-    check("涨速榜 40 条（廿三修扩池）", ns["OSS_SPEED_LIMIT"], 40)
+    print("---- 8d) 速榜（2026-11-28 四榜分工）：只吃老仓池 / 星每天 / 首轮不冒充")
+    # 旧版是「周榜 ∪ 月榜」并集重排，等于把前两档再排一遍；用户 2026-11-28 要求四档
+    # 侧重点各不相同。现在速榜只吃老仓池（建库 30 天以上），跟月榜 8~30 天、周榜 ≤7 天
+    # 的建库窗口天然不重叠。下面钉死：单池出榜、按星/天、首轮/零净增都不进榜。
+    check("速榜 40 条（廿三修扩池）", ns["OSS_SPEED_LIMIT"], 40)
     check("两批间隔下限 0.25 小时", ns["OSS_SPEED_MIN_HOURS"], 0.25)
     _now = 1770000000.0
-    _pw = {"ts": _now - 3600, "stars": {"w/a": 100, "w/b": 100}}
-    _week_now = [
-        {"title": "w/a", "stars": 150, "published": _now - 3 * 86400,
-         "desc": "GitHub 近 7 天新建｜原文 A", "velocity": 50},
-        {"title": "w/b", "stars": 110, "published": _now - 3 * 86400,
-         "desc": "GitHub 近 7 天新建｜原文 B", "velocity": 36},
+    _po = {"ts": _now - 6 * 3600, "stars": {"old/a": 3000, "old/b": 2000}}
+    _old_now = [
+        {"title": "old/a", "stars": 3600, "published": _now - 400 * 86400,
+         "desc": "GitHub 近 30 天新建｜原文 A", "velocity": 0},
+        {"title": "old/b", "stars": 2010, "published": _now - 500 * 86400,
+         "desc": "GitHub 近 30 天新建｜原文 B", "velocity": 0},
     ]
-    _wr = ns["_oss_speed_measure"](_week_now, _pw, _now, 7)
-    check("周路按自己的 1 小时间隔算净增", [x["delta"] for x in _wr], [50, 10])
-    check("周路速度 = 净增 ÷ 1 小时", [x["speed"] for x in _wr], [50.0, 10.0])
-    check("周路展示口径 = 星/小时 × 24 = 星/天", [x["speed_day"] for x in _wr], [1200.0, 240.0])
+    _or = ns["_oss_speed_measure"](_old_now, _po, _now, 30)
+    check("老仓池按 6 小时间隔算净增", [x["delta"] for x in _or], [600, 10])
+    check("速度 = 净增 ÷ 6 小时", [x["speed"] for x in _or], [100.0, 1.7])
+    check("展示口径 = 星/小时 × 24 = 星/天", [x["speed_day"] for x in _or], [2400.0, 40.0])
     check_true("摘要写明星/天且保留真实间隔小时",
-               "折合" in _wr[0]["desc"] and "星/天" in _wr[0]["desc"] and "小时净增" in _wr[0]["desc"],
-               _wr[0]["desc"])
-    check("周路标为有真实净增", [x["has_speed"] for x in _wr], [True, True])
-    check("涨速榜不再显示周榜那颗日均涨星徽章", [x["velocity"] for x in _wr], [0, 0])
-    check("周路窗口标成 7 天", _wr[0]["speed_window"], 7)
-    # 30 天榜 6 小时前那一批：c 涨 120 星，按 6 小时折算 = 20 星/小时 = 480 星/天（不是 120）
-    _pm = {"ts": _now - 6 * 3600, "stars": {"m/c": 600}}
-    _month_now = [
-        {"title": "m/c", "stars": 720, "published": _now - 20 * 86400,
-         "desc": "GitHub 近 30 天新建｜原文 C", "velocity": 0},
-    ]
-    _mr = ns["_oss_speed_measure"](_month_now, _pm, _now, 30)
-    check("月路按自己的 6 小时间隔折算", _mr[0]["speed"], 20.0)
-    check("月路展示口径 480 星/天", _mr[0]["speed_day"], 480.0)
-    check("月路窗口标成 30 天", _mr[0]["speed_window"], 30)
-    _merged = ns["_oss_speed_merge"](_wr, _mr)
-    check("涨速榜是两榜并集（3 个不同仓库，不是周榜那批重排）", len(_merged), 3)
-    check("按星/天降序（与星/小时线性等价）：周榜 a > 月榜 c > 周榜 b",
-          [x["title"] for x in _merged], ["w/a", "m/c", "w/b"])
-    check("并集后名次连续", [x["rank"] for x in _merged], [1, 2, 3])
-    _dup = ns["_oss_speed_merge"](
-        _wr, [{"title": "w/a", "stars": 999, "has_speed": True, "speed": 999.0,
-               "delta": 999, "speed_hours": 6.0, "speed_window": 30}])
-    check("同一仓库两路都出现只留一条", len([x for x in _dup if x["title"] == "w/a"]), 1)
-    check("同名时优先留 7 天周榜那条",
-          [x for x in _dup if x["title"] == "w/a"][0]["speed_window"], 7)
+               "折合" in _or[0]["desc"] and "星/天" in _or[0]["desc"] and "小时净增" in _or[0]["desc"],
+               _or[0]["desc"])
+    check_true("摘要写明「老仓加速」，不再写「近 N 天新建」",
+               "老仓加速" in _or[0]["desc"] and "近 30 天新建" not in _or[0]["desc"],
+               _or[0]["desc"])
+    check("标为有真实净增", [x["has_speed"] for x in _or], [True, True])
+    check("速榜不显示周榜那颗日均涨星徽章", [x["velocity"] for x in _or], [0, 0])
+    _merged = ns["_oss_speed_merge"](_or)
+    check("单池出榜（不再拿周榜 ∪ 月榜重排）", len(_merged), 2)
+    check("按星/天降序", [x["title"] for x in _merged], ["old/a", "old/b"])
+    check("名次连续", [x["rank"] for x in _merged], [1, 2])
+    _kept = [{"title": "old/c", "stars": 5000, "has_speed": True, "speed": 1.0,
+              "delta": 6, "speed_day": 24.0, "speed_hours": 6.0,
+              "speed_window": 30, "rank": 1}]
+    _fill = ns["_oss_speed_merge"](_or[:1], limit=3, keep_rows=_kept)
+    check("本批真值不够时用上一次真值补位", [x["title"] for x in _fill], ["old/a", "old/c"])
+    check_true("补位行标 speed_fill", _fill[1].get("speed_fill") is True)
     _first = ns["_oss_speed_measure"](
-        [{"title": "n/new", "stars": 300, "published": _now - 86400,
-          "desc": "GitHub 近 7 天新建｜原文 N", "velocity": 0}],
-        {"ts": 0.0, "stars": {}}, _now, 7)
+        [{"title": "n/new", "stars": 3000, "published": _now - 90 * 86400,
+          "desc": "GitHub 近 30 天新建｜原文 N", "velocity": 0}],
+        {"ts": 0.0, "stars": {}}, _now, 30)
     check("首轮不冒充真实涨速", _first[0]["has_speed"], False)
     check("首轮净增为 0", _first[0]["delta"], 0)
-    check("首轮按日均涨星兜底", _first[0]["fallback"], 300)
+    check("首轮按日均涨星兜底（3000 星 ÷ 90 天 ≈ 33）", _first[0]["fallback"], 33)
     check_true("首轮摘要写明「暂无对比」", "暂无对比" in _first[0]["desc"], _first[0]["desc"])
-    _mix = ns["_oss_speed_merge"](_wr, _first)
-    check("首轮待对比条目不进榜（不出平均数假榜）",
-          [x["title"] for x in _mix], ["w/a", "w/b"])
-    check_true("只有真值时也不掺假榜",
-               all(x.get("has_speed") for x in _mix))
-    _only_first = ns["_oss_speed_merge"]([], _first)
-    # 【2026-11-12 十一修】用户「速榜和周榜内容又高度重叠」「都是待对比」重新拍板：
-    # 速榜只认真实净增，一条真值都没有就出空榜，绝不拿日均涨星摆一屏「待对比」。
-    check("一条真值都没有 → 空榜（不摆观察榜）", len(_only_first), 0)
-    # 真实测过但这批没涨星（delta=0）也不能占榜，避免「净增 0 星/天」凑数。
+    check("首轮待对比条目不进榜（不出平均数假榜）", len(ns["_oss_speed_merge"](_first)), 0)
+    # 【2026-11-12 十一修】速榜只认真实净增：一条真值都没有就出空榜。
+    check("一条真值都没有 → 空榜（不摆观察榜）", len(ns["_oss_speed_merge"]([])), 0)
     _zero = [{"title": "z/zero", "stars": 500, "has_speed": True, "speed": 0.0,
-              "delta": 0, "speed_day": 0.0, "speed_hours": 1.0, "speed_window": 7}]
-    check("测过但 delta=0 → 也不进速榜", len(ns["_oss_speed_merge"]([], _zero)), 0)
+              "delta": 0, "speed_day": 0.0, "speed_hours": 6.0, "speed_window": 30}]
+    check("测过但 delta=0 → 也不进速榜", len(ns["_oss_speed_merge"](_zero)), 0)
     _real = [{"title": "r/real", "stars": 900, "has_speed": True, "speed": 12.0,
-              "delta": 12, "speed_day": 288.0, "speed_hours": 1.0, "speed_window": 7}]
+              "delta": 72, "speed_day": 288.0, "speed_hours": 6.0, "speed_window": 30}]
     check("真涨了星 → 进速榜且名次连续",
-          [x["rank"] for x in ns["_oss_speed_merge"]([], _real)], [1])
+          [x["rank"] for x in ns["_oss_speed_merge"](_real)], [1])
     check_true("速榜 merge 不再引用 fallback 平均数",
                "fallback" not in "".join(ast.unparse(n) for n in fnodes(tree, "_oss_speed_merge")))
     _seed_fn = [n for n in tree.body if isinstance(n, ast.FunctionDef)
@@ -625,26 +616,37 @@ def main():
     _measure_args = [c.args[1] for c in ast.walk(_seed_fn)
                      if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)
                      and c.func.id == "_oss_speed_measure" and len(c.args) > 1]
-    check_true("冷启动 seed 不再用空基准覆盖磁盘基准（修重启归零）",
-               len(_measure_args) == 2
+    check_true("冷启动 seed 只算老仓这一路，且基准来自 _OSS_SPEED_PREV（修重启归零）",
+               len(_measure_args) == 1
                and all("_OSS_SPEED_PREV" in ast.unparse(a) for a in _measure_args)
                and not any(isinstance(a, ast.Dict) for a in _measure_args))
     check_true("读盘在无真值时仍恢复 prev 基准",
                "_OSS_SPEED_PREV" in "".join(ast.unparse(n) for n in fnodes(tree, "_oss_speed_load_disk")))
     check_true("积累期把周榜对比间隔临时缩到 3 分钟",
                "OSS_SPEED_SEED_TTL" in "".join(ast.unparse(n) for n in fnodes(tree, "_kick_oss_week")))
-    check_true("30 天榜换批喂给涨速榜", calls_inside(tree, "_oss_refresh", "_oss_speed_rebuild"))
-    check_true("周榜换批喂给涨速榜", calls_inside(tree, "_oss_week_refresh", "_oss_speed_rebuild"))
-    check_true("/api/oss 回带涨速榜", calls_inside(tree, "api_oss", "_oss_speed_snapshot"))
-    check_true("首屏 SSR 带涨速榜", calls_inside(tree, "index", "_oss_speed_snapshot"))
-    check_true("开机预热读涨速榜缓存", calls_inside(tree, "_warmup", "_oss_speed_load_disk"))
+    check_true("老仓池换批喂给速榜", calls_inside(tree, "_oss_old_refresh", "_oss_speed_rebuild"))
+    check_true("月榜换批不再喂速榜（四档不许重排同一批）",
+               not calls_inside(tree, "_oss_refresh", "_oss_speed_rebuild"))
+    check_true("周榜换批不再喂速榜", not calls_inside(tree, "_oss_week_refresh", "_oss_speed_rebuild"))
+    check_true("/api/oss 回带速榜", calls_inside(tree, "api_oss", "_oss_speed_snapshot"))
+    check_true("首屏 SSR 带速榜", calls_inside(tree, "index", "_oss_speed_snapshot"))
+    check_true("开机预热读速榜缓存", calls_inside(tree, "_warmup", "_oss_speed_load_disk"))
+    check_true("开机预热读老仓池缓存", calls_inside(tree, "_warmup", "_oss_old_load_disk"))
+    check_true("开机预热用老仓池重算速榜", calls_inside(tree, "_warmup", "_oss_speed_seed"))
+    check_true("/api/oss 会踢老仓池后台一轮", calls_inside(tree, "api_oss", "_kick_oss_old"))
+    _orf = "".join(ast.unparse(n) for n in fnodes(tree, "_oss_old_refresh"))
+    check_true("老仓池查询写了建库下限 / 星标门槛 / 推送时间 / 翻页",
+               "min_stars" in _orf and "pushed_days" in _orf and "offset" in _orf)
+    check_true("老仓池第 4 页后回到第 1 页（四轮扫 400 条）",
+               "OSS_OLD_MAX_PAGE" in _orf and '_OSS_OLD[' in _orf)
+    check_true("抓取失败保留上一批、不抛异常", "OSS_OLD_FAIL_TTL" in _orf and "return -1" in _orf)
     check_true("涨速榜不额外发请求（重建函数里没有 _fetch）",
                not calls_inside(tree, "_oss_speed_rebuild", "_fetch"))
     # 用户要求：气泡最后一条不再追加更新条数提示（会挤占新闻正文）
     _notify = "".join(ast.unparse(n) for n in fnodes(tree, "_notify_news"))
     check_true("气泡正文末尾不再挂更新条数提示",
                "共新增" not in _notify and "本次共" not in _notify)
-    check_true("前端有第三档按钮", 'data-osstab="speed"' in idx)
+    check_true("前端有速榜按钮", 'data-osstab="speed"' in idx)
     check_true("速榜在最左、周榜居中、月榜在最右",
                idx.index('data-osstab="speed"') < idx.index('data-osstab="week"'
                ) < idx.index('data-osstab="month"'))
@@ -656,11 +658,8 @@ def main():
     check_true("卡片徽章用 speed_day 显示星/天", "it.speed_day" in idx and "星/天" in idx)
     check_true("涨速徽章 CSS 已定义", ".tag.spd" in idx)
     check_true("applyOss 读 speed_items", "meta.speed_items" in idx)
-    # 【端到端实测抓出来的两处】不修的话冷启动涨速榜会退化成周榜子集。
-    check_true("冷启动有补齐函数（不让涨速榜退化成周榜子集）",
+    check_true("冷启动有补齐函数（不让速榜退化成空榜）",
                len(fnodes(tree, "_oss_speed_seed")) == 1)
-    check_true("开机预热会用两榜本机缓存补齐并集",
-               calls_inside(tree, "_warmup", "_oss_speed_seed"))
     # 2026-11-12 四修：官方 Octocat 徽章 / 开源气泡 12 秒 / 旧缓存兼容
     check("开源榜气泡单独停 12 秒", ns["OSS_TOAST_MS"], 12000)
     check("普通新闻轮播仍是 5.6 秒", ns["BALLOON_PER_ITEM_MS"], 5600)
@@ -672,8 +671,8 @@ def main():
     check_true("徽章改用官方矢量图贴位图、不再画白圆两点",
                "GdipDrawImageRectI" in src and "两个深灰小圆点" not in src)
     _oldrow = {"title": "old/x", "delta": 5, "speed": 5.0, "speed_hours": 1.0,
-               "has_speed": True, "speed_window": 7,
-               "desc": "GitHub 近 7 天新建 · 近 1.0 小时净增 5 星（5.0 星/小时）｜原文"}
+               "has_speed": True, "speed_window": 30,
+               "desc": "GitHub 老仓加速（建库 30 天以上）· 近 1.0 小时净增 5 星（5.0 星/小时）｜原文"}
     _newrow = ns["_oss_speed_normalize"]([_oldrow])[0]
     check("旧缓存条目补出 120 星/天", _newrow["speed_day"], 120.0)
     check_true("旧缓存摘要改写为星/天",
@@ -681,19 +680,7 @@ def main():
                _newrow["desc"])
     check_true("读回缓存时先过兼容函数",
                "_oss_speed_normalize(d.get(\"items\")" in src
-               and "[\"week_rows\"] = _oss_speed_normalize" in src)
-
-    def _first_call(fn, name):
-        return min((n.lineno for n in ast.walk(fn) if isinstance(n, ast.Call)
-                    and isinstance(n.func, ast.Name) and n.func.id == name),
-                   default=10 ** 9)
-
-    _ref = fnodes(tree, "_oss_refresh")[0]
-    _wkref = fnodes(tree, "_oss_week_refresh")[0]
-    check_true("30 天榜：派生排在题图预热之前（图片不拖住榜单数据）",
-               _first_call(_ref, "_oss_speed_rebuild") < _first_call(_ref, "_oss_prewarm"))
-    check_true("周榜：派生也排在题图预热之前",
-               _first_call(_wkref, "_oss_speed_rebuild") < _first_call(_wkref, "_oss_prewarm"))
+               and "[\"old_rows\"] = _oss_speed_normalize" in src)
 
     print("---- 8e) 暴涨气泡（2026-11-12 七修：10分钟一组 / 按速度降序不随机 / 必出开源）")
     check("播报间隔 20 分钟（廿三修降频）", ns["OSS_BOOM_TOAST_GAP"], 1200)
@@ -756,8 +743,8 @@ def main():
     check_true("空态不再写不兑现的「约 15 分钟后出榜」",
                "约 15 分钟后出榜" not in idx
                and "一旦出现真值就会一直保留" in idx)
-    check_true("页面速榜口径写明「不是日均涨星、和周榜不是同一批」",
-               "不是日均涨星" in idx)
+    check_true("页面速榜口径写明只收建库 30 天以上的老仓（不在周榜/月榜窗口）",
+               "只收建库 30 天以上的老仓库" in idx)
 
     print("---- 8f) 新闻轮播固定开源席（2026-11-12 用户定：每个轮播时间段必出开源）")
     # 条目构造共用：10 分钟暴涨播报与新闻轮播开源席同一份格式（GitHub 徽章 + 短正文 + 深链）
@@ -1011,20 +998,20 @@ def main():
           ns["OSS_SPEED_BASE_MAX_AGE"], 24 * 3600)
     check_true("基准推进带「本路观测到涨星」判定，不再每批无条件覆盖",
                "gained" in _rb and "OSS_SPEED_BASE_MAX_AGE" in _rb
-               and "gained or" not in _rb.replace(" ", ""))
+               and "gained = any" in _rb)
     check_true("零净增批次不清空速榜、保留最近一次真值并标 stale",
                "_OSS_SPEED['stale'] = bool(_OSS_SPEED['items'])" in _rb
                and "最近一次真实净增" in _rb
                and "_OSS_SPEED['items'] = []" not in _rb)
     check_true("空批次不推进基准（只在涨星 / 首轮 / 满 24h 时推进）",
                "not pts" in _rb and "not (prev.get('stars') or {})" in _rb)
-    check_true("冷启动总是用磁盘基准重算两路，不复用 has_speed=False 的旧行",
+    check_true("冷启动总是用磁盘基准重算（单路老仓），不复用 has_speed=False 的旧行",
                "if not _OSS_SPEED['week_rows']" not in _sd
-               and _sd.count("_oss_speed_measure(") == 2)
-    check_true("冷启动接收两路缓存时刻，空基准不伪造 now",
+               and _sd.count("_oss_speed_measure(") == 1)
+    check_true("冷启动接收老仓池缓存时刻，空基准不伪造 now",
                "_oss_speed_seed" in "".join(ast.unparse(n) for n in fnodes(tree, "_warmup"))
-               and "month_ts" in _sd and "week_ts" in _sd
-               and "float(cts or 0) or now" in _sd)
+               and "old_ts" in _sd
+               and "float(old_ts or 0) or now" in _sd)
     check_true("读盘恢复 stale / real_at，并把旧「正在积累」文案按真值纠正",
                "real_at" in _ld and "stale" in _ld
                and "最近一次真实净增" in _ld and "正在积累" in _ld)
@@ -1084,6 +1071,21 @@ def main():
     _old = repo("iptv-org/iptv", 144661, created="2018-03-01T09:12:33Z", desc="IPTV playlist collection", lang="JavaScript")
     _w = mk({"items": [_old]}, days=30, limit=20, today=FIXED_TODAY, translate=None)
     check_true("锚定老仓库不被窗口剔除（推荐榜要留参考项目）", len(_w) == 1 and _w[0]["title"] == "iptv-org/iptv")
+    # 活跃度闸（2026-11-27）：关注榜剔掉长期停更的高星老项目，锚定仓豁免保底。
+    _stale = repo("old/stale", 80000, pushed_at="2024-05-01T09:12:33Z")
+    check("超 365 天未推送的普通仓 → 剔除",
+          mk({"items": [_stale]}, 30, 20, FIXED_TODAY, None, keep_pinned=True, inactive_days=365), [])
+    _stale_pin = repo("old/pinned", 80000, pushed_at="2024-05-01T09:12:33Z", _pinned=True)
+    check_true("停更锚定仓豁免保底、不被活跃度闸剔掉",
+               len(mk({"items": [_stale_pin]}, 30, 20, FIXED_TODAY, None, keep_pinned=True, inactive_days=365)) == 1)
+    _fresh = repo("new/fresh", 1000, pushed_at="2026-10-20T09:12:33Z")
+    check("近期推送的普通仓 → 保留",
+          [x["title"] for x in mk({"items": [_fresh]}, 30, 20, FIXED_TODAY, None, inactive_days=365)],
+          ["new/fresh"])
+    _nopush = repo("plain/nopush", 5000)
+    check("推送时间解析不出 → 保守保留不误杀",
+          [x["title"] for x in mk({"items": [_nopush]}, 30, 20, FIXED_TODAY, None, inactive_days=365)],
+          ["plain/nopush"])
     # 锚定标记透传：raw 带 _pinned → 条目 pinned=True；普通搜索条目不带。
     _pin = repo("7zip/7zip", 12000, _pinned=True)
     _plain = repo("plain/one", 99999)
@@ -1168,6 +1170,17 @@ def main():
     check("服务端「开源热榜」一节无红线词", hit, [])
     hit2 = [w for w in ("绕过", "翻墙", "梯子", "科学上网", "破解", "屏蔽", "墙") if w in idx]
     check("页面全文无红线词", hit2, [])
+
+    print("---- 8i 升级兼容：旧版「近 7 天新建」池的速榜缓存必须丢弃")
+    legacy = {"title": "a/b",
+              "desc": "GitHub 近 7 天新建 · 近 1.1 小时净增 167 星（折合 3776.7 星/天）｜x",
+              "has_speed": True, "delta": 167, "speed": 3776.7, "stars": 1200}
+    fresh = {"title": "c/d",
+             "desc": "GitHub 老仓加速（建库 30 天以上）· 近 6.0 小时净增 12 星（折合 48.0 星/天）｜y",
+             "has_speed": True, "delta": 12, "speed": 48.0, "stars": 9000}
+    norm = ns["_oss_speed_normalize"]([legacy, fresh, {}])
+    check("旧池行丢掉、老仓行留下",
+          [x["title"] for x in norm], ["c/d"])
 
     print("\n%s  失败 %d 条" % ("全部通过" if not FAILS else "有失败", len(FAILS)))
     return 0 if not FAILS else 1

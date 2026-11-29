@@ -19,8 +19,8 @@
     --mono:"Cascadia Mono",Consolas,"Courier New",monospace;
     --bg:#171a20; --bg-1:#1c2027; --card:#20252d; --card-2:#262d37;
     --line:#303844; --line-2:#3e4856;
-    --txt:#e7ebf1; --txt-2:#a3aebe; --txt-3:#76818f;
-    --ok:#3ecf8e; --warn:#f0b429; --danger:#f2555a; --info:#4f8cff;
+    --txt:#e7ebf1; --txt-2:#a3aebe; --txt-3:#8b95a3;
+    --ok:#3ecf8e; --warn:#f0b429; --danger:#ff6b70; --info:#4f8cff;
     --accent:#ef6a3a; --accent-ink:#2a0f05;
     --fs-title:20px; --fs-h:14px; --fs-body:13px; --fs-meta:12px; --fs-micro:11px;
     --r-card:10px; --r-btn:8px; --r-pill:999px;
@@ -1041,10 +1041,10 @@ function render(){
     const _ossTitle = _ossA.watch
       ? `本机推荐 · 按你电脑里已装的开源项目找同类`
       : (_ossA.week
-        ? `开源周榜 · 按日均涨星排`
+        ? `开源周榜 · 建库 7 天内，按日均涨星排`
         : (_ossA.speed
-          ? `开源速榜 · 按真实净增星/天排`
-          : `开源月榜 · 按累计星标排`));
+          ? `开源速榜 · 老仓加速（建库 30 天以上），按真实净增星/天排`
+          : `开源月榜 · 建库 8~30 天，按累计星标排`));
     let oh = `<h2 class="sech">${_ossTitle}</h2>`;
     oh += `<div class="newslist">` + oss.map(it => cardHTML(it, false, Number(it.rank) || 0)).join("") + `</div>`;
     // 数据时间要写出来：两档刷新节奏不同，不写就会被人当成"页面卡住了"。
@@ -1059,7 +1059,7 @@ function render(){
       : (_ossA.week
         ? "日均涨星 = 星标 ÷ 建库天数，上星快的新项目排前面"
         : (_ossA.speed
-          ? `只列真实涨了星的项目，按「净增星 ÷ 间隔小时 × 24 = 星/天」降序；不是日均涨星，和周榜不是同一批`
+          ? `只收建库 30 天以上的老仓库（不在周榜/月榜的建库窗口里），只列真实涨了星的，按「净增星 ÷ 间隔小时 × 24 = 星/天」降序`
           : "按累计星标降序"));
     // 【十六修】本批没有新增涨星时，页面上摆的是「最近一次真实净增」，如实标出来；
     // 空态不再给一个反复不兑现的出榜时间承诺，也不冒充刚刷出来的实时数据。
@@ -1071,7 +1071,7 @@ function render(){
     const _spNote = _spStale
       ? ` · 本批暂无新增，显示最近一次真实净增（${_rt}）` : "";
     const _freq = _ossA.watch ? "每 6 小时一批"
-      : (_ossA.week ? "每 1 小时一批" : (_ossA.speed ? "随两榜换批更新" : "每 6 小时一批"));
+      : (_ossA.week ? "每 1 小时一批" : "每 6 小时一批");
     oh += `<p class="muted xs" style="text-align:center;padding-top:6px">共 ${oss.length} 条 · `
         + `更新于 ${_spStale ? _rt : _ot}（${_freq}）· `
         + _ossRule + _spNote + ` · `
@@ -1086,8 +1086,9 @@ function render(){
       : "换一档看看，或等下一批抓取；抓不到就整栏收起，一条新闻都不影响。";
   }
   function ossMetaText(){
-    const _metaRule = _ossA.speed ? "7+30 天并集，按星/天降序"
-      : (`近 ${ossWin} 天新建，` + (_ossA.week ? "按日均涨星降序" : "按累计星标降序"));
+    const _metaRule = _ossA.speed ? "建库 30 天以上老仓，按星/天降序"
+      : (_ossA.week ? `建库 ${ossWin} 天内，按日均涨星降序`
+                    : `建库 8~${ossWin} 天，按累计星标降序`);
     return `开源热榜 · 共 ${oss.length} 条（${_metaRule}）`;
   }
   if(cls === OSS_CLS){
