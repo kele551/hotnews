@@ -390,6 +390,13 @@
     .news .thumb2{width:88px}
   }
   @media (prefers-reduced-motion:reduce){*{animation:none !important;transition:none !important}}
+/* ===== 苹果手感（§12.8）：按下即缩、松手弹簧、焦点环、来源列表边缘渐隐 ===== */
+:root{--ease-spring:cubic-bezier(.32,1.55,.5,1)}
+.btn,.card,.news,.srclist li,.seg button,button.tag{transition:transform 150ms var(--ease-spring),background-color 150ms var(--ease),border-color 150ms var(--ease),color 150ms var(--ease),box-shadow 200ms var(--ease)}
+.btn:active,.news:active,.srclist li:active,.seg button:active,button.tag:active{transform:scale(.975)}
+.news:hover{transform:translateY(-1px)}
+.srclist{scroll-behavior:smooth;-webkit-mask-image:linear-gradient(180deg,transparent 0,#000 12px,#000 calc(100% - 14px),transparent 100%);mask-image:linear-gradient(180deg,transparent 0,#000 12px,#000 calc(100% - 14px),transparent 100%)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 </style>
 <script>
 /* 首屏防闪（2026-10-24 体检加）：<html> 上写死的是 data-theme="dark"，真正的主题

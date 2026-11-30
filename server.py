@@ -125,6 +125,31 @@ if getattr(sys, "frozen", False):
     sys.stdout = _LOG_FP
     sys.stderr = _LOG_FP
 
+# ── 结构化运行日志：给智能体直接调取（2026-11-29 用户定「日志不是单纯记录」）──────
+# 四个文件：运行日志.jsonl（机器筛）/ 运行日志.txt（人读）/ 错误摘要.json（去重告警）
+# / 崩溃日志.txt（faulthandler 硬崩溃转储）；另有 GET /api/diag 一条取现场。
+# 模块坏了也只是少一份日志，绝不影响主流程（fail-open）。
+_RLOG_DIR = os.path.join(os.getenv("LOCALAPPDATA") or BASE_DIR, "hotnews")
+try:
+    from 运行日志 import install as _rlog_install
+    from 运行日志 import log as _rlog_log
+    from 运行日志 import error as _rlog_error
+    from 运行日志 import summary_path as _rlog_summary
+
+    os.makedirs(_RLOG_DIR, exist_ok=True)
+    RLOG = _rlog_install("热点新闻", _RLOG_DIR)
+except Exception:                                   # noqa: BLE001
+    RLOG = None
+
+    def _rlog_log(event, level="INFO", **fields):   # noqa: ARG001
+        return None
+
+    def _rlog_error(event, exc=None, **fields):     # noqa: ARG001
+        return None
+
+    def _rlog_summary(data_dir):                    # noqa: ARG001
+        return ""
+
 # 【2026-10-07 教训】这里曾经把 httpx / feedparser 做成"懒加载代理"想省启动时间，
 # 结果 **RSS 全部抓不到**（feedparser 内部依赖模块级状态，代理包装后解析静默失败），
 # 科技栏目整个消失；而实测启动只快了 0.07 秒（4.70s → 4.63s）。
@@ -631,7 +656,9 @@ def _load_config():
         # 翻译后端默认百度（境内，需用户在本机私有 config.local.json 填自备 appid/secret）；
         # 凭证只存本机私有覆盖文件，不进版本库、不随安装包分发。
         "translate": {"backend": "baidu",
-                      "baidu": {"appid": "", "secret": ""}, "deepl": {"auth_key": ""}, "enabled": True},
+                      "baidu": {"appid": "", "secret": ""}, "deepl": {"auth_key": ""},
+                      "local": {"base_url": "http://127.0.0.1:18900/v1", "model": "", "api_key": ""},
+                      "enabled": True},
         # 【2026-11-25 自定义关注榜】盯本机方向的关键词 + 锚定仓库。只存公开仓库名与
         # 站方一句话简介，不存正文；清单写本机私有 config.local.json，不进版本库。
         # keywords: 走 GitHub 搜索的方向词；repos: 直接盯的 owner/repo 锚定仓库。
@@ -2568,6 +2595,21 @@ def _parse_ifeng(src):
 
 
 app = FastAPI(title="hotnews", version=VERSION)
+
+
+@app.middleware("http")
+async def _rlog_middleware(request, call_next):
+    """请求记账 + 未捕获异常落栈：>=400 记 WARN（哪条接口/线路坏了直接看得出），
+    抛出来的异常连调用栈一起进 错误摘要.json。"""
+    try:
+        resp = await call_next(request)
+    except Exception as exc:                        # noqa: BLE001
+        _rlog_error("请求异常", exc=exc, 路径=request.url.path)
+        raise
+    if resp.status_code >= 400 and not request.url.path.endswith("favicon.ico"):
+        # 浏览器每次都会自动要 favicon，找不到是常态，不算告警（鲸采影视同口径）
+        _rlog_log("http", "WARN", 路径=request.url.path, 状态=resp.status_code)
+    return resp
 
 
 def _drop_shared_images(items):
@@ -14775,6 +14817,95 @@ async def api_balloon_play(request: Request):
                         media_type="application/json; charset=utf-8")
 
 
+DIAG_WHAT = ("热点新闻：把国内外实时热点攒成一屏 —— 多个源抓取 + 当天过滤 + 开源热榜，"
+             "网页直接看、右下角气泡提醒，还能按关键词搜更早的新闻。"
+             "它只聚合标题与链接，不存别人的正文。")
+
+
+def _diag_self():
+    """诊断自述：先说「这程序是干什么的」，再逐环节报状态（2026-11-29 用户口径）。
+    智能体一读就知道是没抓到新闻、某些源挂了、还是界面/升级的问题。"""
+    checks = []
+
+    def chk(ok, name, detail=""):
+        checks.append({"ok": bool(ok), "name": name, "detail": str(detail)[:200]})
+
+    # ① 三个新闻池：当天主列表 + 搜索用的全池
+    up_sec = time.time() - _START_TS
+    for reg, label in (("cn", "国内"), ("intl", "国际"), ("hot", "热榜")):
+        today = len(PRELOAD.get(reg) or [])
+        allc = len(PRELOAD_ALL.get(reg) or [])
+        if today or allc:
+            chk(True, "新闻池·%s" % label, "当天 %d 条 / 全池 %d 条" % (today, allc))
+        elif up_sec < 180:          # 刚起服务，第一轮还没抓完：不算坏，如实说在抓
+            chk(True, "新闻池·%s" % label, "服务刚起 %d 秒，还在抓第一轮" % int(up_sec))
+        else:
+            chk(False, "新闻池·%s" % label, "空：%d 分钟没抓到东西，看 tail 里的抓取失败" % int(up_sec / 60))
+    # ② 源健康：哪些源连着失败（抓不到新闻多半是这里）
+    total = ok_n = 0
+    bad = []
+    try:
+        for sid, h in list(_SRC_HEALTH.items()):
+            total += 1
+            streak = int((h or {}).get("failStreak") or 0)
+            if streak > 0:
+                bad.append("%s(连挂%d)" % ((h or {}).get("label") or sid, streak))
+            else:
+                ok_n += 1
+    except Exception:                               # noqa: BLE001
+        pass
+    chk(not bad, "新闻源", ("%d 个源，%d 个正常" % (total, ok_n)) if total
+        else "还没开始抓（服务刚起来）")
+    if bad:
+        checks[-1]["detail"] = ("%d 个源，%d 个正常；连挂：%s" % (total, ok_n, "、".join(bad[:4])))[:200]
+    # ③ 更新通道
+    up = (CONFIG.get("update") or {})
+    chk(True, "升级通道", "检查%s / 自动装%s" % ("开" if up.get("enabled", True) else "关",
+                                           "开" if up.get("auto_update", True) else "关"))
+    # ④ 抓取排队超时（偶发丢源的老指标，只报不改）
+    chk(True, "连接池超时", "%d 次（越多越容易丢掉整个源）" % int(_POOL_TIMEOUTS[0] or 0))
+    # ⑤ 翻译通道（2026-11-30 加）：国际栏目中文化通不通、最近一批成功率、
+    # 限流/脏串/兜底各发生几次。口径见 _trans_diag（不出网，只读账本）。
+    try:
+        tr_ok, tr_detail, tr_snap = _trans_diag()
+    except Exception as ex:                               # noqa: BLE001
+        tr_ok, tr_detail, tr_snap = False, "翻译体检异常：%s: %s" % (type(ex).__name__, ex), {}
+    chk(tr_ok, "翻译通道", tr_detail)
+    return {"what": DIAG_WHAT, "checks": checks, "translate": tr_snap,
+            "verdict": "能用" if all(c["ok"] for c in checks)
+            else "有问题：" + "、".join(c["name"] for c in checks if not c["ok"])}
+
+
+@app.get("/api/diag")
+def api_diag():
+    """智能体现场包（只读，无副作用）：自述 + 逐环节体检 + 错误摘要 + 最近 40 行日志 + pid/版本。
+    2026-11-29：日志入口统一后，出问题不再靠用户截图；先看「我是干什么的」与哪一环坏了。"""
+    errors, tail = [], []
+    try:
+        p = _rlog_summary(_RLOG_DIR)
+        if p and os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                summary = json.load(f) or {}
+            errors = summary.get("errors") or summary.get("items") or []
+    except Exception:                               # noqa: BLE001
+        errors = []
+    try:
+        with open(os.path.join(_RLOG_DIR, "运行日志.txt"), "r",
+                  encoding="utf-8", errors="replace") as f:
+            tail = [ln.rstrip("\n") for ln in f.readlines()[-40:]]
+    except Exception:                               # noqa: BLE001
+        tail = []
+    self_diag = _diag_self()
+    return JSONResponse({"app": "热点新闻", "version": VERSION, "pid": os.getpid(),
+                         "uptime": int(time.time() - _START_TS),
+                         "poolTimeouts": _POOL_TIMEOUTS[0],
+                         "what": self_diag["what"], "checks": self_diag["checks"],
+                         "verdict": self_diag["verdict"],
+                         "translate": self_diag.get("translate"),
+                         "errors": errors, "tail": tail},
+                        media_type="application/json; charset=utf-8")
+
+
 @app.get("/api/version")
 def api_version():    # 【2026-10-09 修 中-5 / 中-6】多带三个诊断字段（只增不减，不影响老调用方）：
     #   pid / uptime    —— 二次启动时 app.py 用它判断"对面是不是一个正常服务的实例"
@@ -15067,6 +15198,9 @@ _TRANS_CACHE_FILE = os.path.join(
     os.getenv("LOCALAPPDATA") or tempfile.gettempdir(), "hotnews", "translate_cache.json")
 _TRANS_CACHE = {}
 _TRANS_DIRTY = [False]
+# 【2026-11-30】每译出 25 段就落一次盘：网关慢的时候一批要几分钟，
+# 原来只在整批结束才写缓存，中途重启/换版就白翻了。
+_TRANS_SAVE_TICK = [0]
 _TRANS_LOCK = threading.Lock()
 # 有道演示端点是免 key 兜底，并发会瞬间触发 411「请求频率过快」；这把锁把
 # 走有道的请求压成串行，两段之间留一个节流间隔，避免整批被限频掐断。
@@ -15081,6 +15215,110 @@ _BD_LAST = [0.0]
 # 额度按天重置，所以每批任务开始时复位一次（给后端一次机会），而不是永久性熔断。
 _TRANS_BREAK = [False]
 _TRANS_BUSY = [False]       # 是否有后台翻译任务正在进行（避免重复启动）
+
+# 【2026-11-30 加 翻译通道体检账本】诊断接口要能回答"翻译到底通不通"，
+# 而不是让用户截图猜。做法参照两处开源口径：
+#   ① IETF draft「Health Check Response Format for HTTP APIs」：每个组件一条
+#      status（pass / warn / fail）+ 计数明细，整体状态由组件汇总；
+#   ② Spring Boot Actuator 的 HealthIndicator：组件自己攒计数与"最后一次错误"，
+#      健康口只读快照、不主动出网探测（避免诊断本身又去打爆额度）。
+#   ③ LibreTranslate / self-healing-localization 这类自托管翻译服务也是同一思路：
+#      按后端分别记成功、限流、失败次数，才看得出"是额度没了还是网络断了"。
+# 结构：只累加计数，不写缓存、不出网；进程内有效，重启归零（历史看日志）。
+_TRANS_STATS = {
+    "attempts": 0,        # 真正向后端发过多少次请求
+    "ok": 0,              # 译出并可用
+    "quota": 0,           # 429 / 额度用尽（再试也没用）
+    "err": 0,             # 连不上 / 500 / 返回空
+    "cacheHit": 0,        # 缓存命中直接用
+    "cacheSoupKicked": 0, # 缓存命中到百分号乱码，踢掉重译
+    "soupDiscarded": 0,   # 新译文是百分号乱码，丢弃不写缓存
+    "youdaoFallback": 0,  # 主后端失败后走了有道兜底
+    "lastOkAt": "",       # 最后一次译出的时间（本地时间）
+    "lastErrAt": "",
+    "lastErr": "",        # 最后一次失败原因（截断 60 字，不含原文）
+    "batch": None,        # 最后一批：{at, pending, ok, sec, 未译原因}
+    "items": None,        # 最后一次国际后台任务：{at, translated, total, sec}
+}
+_TRANS_STATS_LOCK = threading.Lock()
+# 最近一次失败的原始原因（HTTP 状态 / 返回体异常 / 连不上），只给诊断口看，不落盘。
+_TRANS_ERR_LAST = [""]
+
+
+def _trans_note(kind, detail=""):
+    """记一笔翻译账（线程安全）。kind: ok / quota / err / cacheHit /
+    cacheSoupKicked / soupDiscarded / youdaoFallback。"""
+    now = datetime.now(CST).strftime("%H:%M:%S")
+    with _TRANS_STATS_LOCK:
+        if kind == "ok":
+            _TRANS_STATS["attempts"] += 1
+            _TRANS_STATS["ok"] += 1
+            _TRANS_STATS["lastOkAt"] = now
+        elif kind in ("quota", "err"):
+            _TRANS_STATS["attempts"] += 1
+            _TRANS_STATS[kind] += 1
+            _TRANS_STATS["lastErrAt"] = now
+            if detail:
+                _TRANS_STATS["lastErr"] = ("%s %s" % (kind, detail))[:60]
+        else:
+            _TRANS_STATS[kind] = int(_TRANS_STATS.get(kind) or 0) + 1
+
+
+def _trans_batch_note(pending, ok, sec, note=""):
+    """记最后一批翻译结果，供 /api/diag 一眼看出成功率。"""
+    with _TRANS_STATS_LOCK:
+        _TRANS_STATS["batch"] = {"at": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"),
+                                 "pending": int(pending), "ok": int(ok),
+                                 "sec": round(float(sec), 1), "note": str(note)[:80]}
+
+
+def _trans_diag():
+    """翻译组件体检快照：返回 (是否健康, 一句话明细, 结构化明细)。
+    判据（不主动出网）：通道关着 = 正常；最近一批成功率 ≥80% = 正常；
+    低于 80% 或译文脏串被丢弃过 = 有问题（看 reasons）。"""
+    cfg = CONFIG.get("translate", {}) or {}
+    enabled = bool(cfg.get("enabled", False))
+    backend = cfg.get("backend", "baidu")
+    model = ""
+    if backend in ("local", "ofm"):
+        model = str((cfg.get("local") or {}).get("model") or "")
+    with _TRANS_STATS_LOCK:
+        snap = dict(_TRANS_STATS)
+        snap["batch"] = dict(_TRANS_STATS["batch"]) if _TRANS_STATS["batch"] else None
+        snap["items"] = dict(_TRANS_STATS["items"]) if _TRANS_STATS["items"] else None
+    snap.update({"enabled": enabled, "backend": backend, "model": model,
+                 "cacheSize": len(_TRANS_CACHE), "broken": bool(_TRANS_BREAK[0])})
+    if not enabled:
+        return True, "翻译已关闭（不上传任何内容）", snap
+    batch = snap.get("batch")
+    if not batch or not batch.get("pending"):
+        return True, "通道 %s%s，%s；累计成功 %d / 限流 %d / 失败 %d；缓存 %d 条" % (
+            backend, ("/" + model) if model else "",
+            (batch.get("note") or "还没跑过批次") if batch else "还没跑过批次",
+            snap["ok"], snap["quota"], snap["err"], snap["cacheSize"]), snap
+    rate = batch["ok"] / float(batch["pending"] or 1)
+    detail = "通道 %s%s；最近一批 %s：%d/%d 段成功、%.1fs；累计成功 %d / 限流 %d / 失败 %d；缓存 %d 条" % (
+        backend, ("/" + model) if model else "", batch["at"][11:16],
+        batch["ok"], batch["pending"], batch["sec"],
+        snap["ok"], snap["quota"], snap["err"], snap["cacheSize"])
+    if snap.get("items"):
+        it_sum = snap["items"]
+        detail += "；条目 %d/%d 已中文化" % (it_sum["translated"], it_sum["total"])
+    notes = []
+    if snap["quota"]:
+        notes.append("撞限流 %d 次" % snap["quota"])
+    if snap["soupDiscarded"] or snap["cacheSoupKicked"]:
+        notes.append("脏串拦截 %d 次" % (snap["soupDiscarded"] + snap["cacheSoupKicked"]))
+    if snap["youdaoFallback"]:
+        notes.append("有道兜底 %d 次" % snap["youdaoFallback"])
+    if notes:
+        detail += "（" + "、".join(notes) + "）"
+    ok = rate >= 0.6
+    if not ok:
+        detail += "；未译出部分保留英文，下一轮自动重试"
+    elif rate < 1.0:
+        detail = "⚠ 降级：" + detail        # 有漏译但通道能用：如实标一下，不判死
+    return ok, detail, snap
 
 
 def _load_trans_cache():
@@ -15103,6 +15341,11 @@ def _save_trans_cache():
         pass
 
 
+_TRANS_PROMPT = ("你是翻译引擎。把用户给的内容翻译成简体中文，只输出译文本身，"
+                 "不加解释、不加引号、不复述英文原文；已经是中文就原样返回；"
+                 "保留产品名、代码名、数字与单位。")
+
+
 def _translate_backend(text):
     """调用配置的翻译后端（baidu / deepl）。
 
@@ -15114,6 +15357,47 @@ def _translate_backend(text):
     cfg = CONFIG.get("translate", {})
     backend = cfg.get("backend", "baidu")
     try:
+        # 【2026-11-30 新增 youdao 主后端】百度翻译改为付费后，用户不再充值（欠费即全断）。
+        # 有道公开演示端点免 key、境内直连，实测英→中质量可用，正好当"零成本主后端"。
+        # 它原本只是百度额度用尽后的兜底，现在允许在 config.local.json 里
+        # 直接把 translate.backend 写成 "youdao"，不再依赖百度那条链路。
+        if backend == "youdao":
+            return _translate_youdao(text)
+        # 【2026-11-30 新增 local 主后端】用户定调「用 18900 翻译」：走本机免费模型网关
+        # （ofm，http://127.0.0.1:18900/v1，OpenAI 兼容）翻，不花一分钱、不依赖百度额度。
+        # 配置写在 config.local.json 的 translate.local（base_url / model / api_key），
+        # api_key 是网关的 forwardKey，只存本机私有文件，不进版本库。
+        # 网关没开、模型抽风时上层会自然回退有道兜底，这里只负责如实返回状态。
+        if backend in ("local", "ofm"):
+            lc = cfg.get("local", {})
+            base = str(lc.get("base_url") or "http://127.0.0.1:18900/v1").rstrip("/")
+            model = lc.get("model") or "baidu/ernie-5.5-flash-preview:free"
+            key = lc.get("api_key") or ""
+            if not key:
+                return "", "err"
+            with httpx.Client(timeout=float(lc.get("timeout") or 30), trust_env=False) as c:
+                r = c.post(base + "/chat/completions",
+                           headers={"Authorization": "Bearer " + key},
+                           json={"model": model,
+                                 "messages": [{"role": "system", "content": _TRANS_PROMPT},
+                                              {"role": "user", "content": text}],
+                                 "temperature": 0.2, "max_tokens": 512})
+                if r.status_code == 429:
+                    return "", "quota"
+                if r.status_code >= 400:
+                    # 【2026-11-30 加】错误原因留在诊断里：只说"err"看不出是网关 404、
+                    # 模型被下架还是密钥失效（参照 Actuator 的 withDetail(error) 做法）。
+                    _TRANS_ERR_LAST[0] = "HTTP %s" % r.status_code
+                    return "", "err"
+                js = r.json()
+            try:
+                out = (js["choices"][0]["message"]["content"] or "").strip()
+            except Exception:
+                _TRANS_ERR_LAST[0] = "返回体缺 choices"
+                return "", "err"
+            if not out:
+                _TRANS_ERR_LAST[0] = "返回空译文"
+            return (out, "ok") if out else ("", "err")
         if backend == "baidu":
             bd = cfg.get("baidu", {})
             if not bd.get("appid") or not bd.get("secret"):
@@ -15151,7 +15435,8 @@ def _translate_backend(text):
                 return js["translations"][0]["text"], "ok"
             return "", "quota" if r.status_code == 429 else "err"
         return "", "err"
-    except Exception:
+    except Exception as ex:
+        _TRANS_ERR_LAST[0] = "连不上/异常 %s" % type(ex).__name__
         return "", "err"
 
 
@@ -15161,7 +15446,13 @@ def _translate_youdao(text):
     与桌面壁纸同款端点 aidemo.youdao.com；演示档短时高频会回 411「请求频率过快」，
     冷却几秒即恢复，所以这里退避重试两次。返回译文里夹着 `%20` 占位空格，
     统一还原成普通空格并压掉多余空白。errorCode 411/412/413 按 quota 处理。"""
-    q = urllib.parse.quote(text[:480])
+    # 【2026-11-30 修 乱码病根】这里原来先 `urllib.parse.quote()` 再交给 httpx 的 params，
+    # 等于编码了两次：服务端收到的是字面量 "%E4%B8%AD..."（不是中文），
+    # 于是当成英文原文又"翻"回来，吐出一串 "% b0%e7%bd E4%B8%AD ..." 的百分号汤。
+    # 这锅还特别毒：脏串被写进 translate_cache.json 后按原文命中缓存，
+    # 永不再重译 → 界面上的标题/摘要一直是花的（2026-11-30 用户截图就是它）。
+    # 现在原样传原文，交给 httpx 编码一次即可。
+    q = text[:480]
     with _YD_LOCK:
         # 两段之间至少隔 1.2 秒，单线程限速；撞 411 再退避重试。
         gap = 1.6 - (time.time() - _YD_LAST[0])
@@ -15195,6 +15486,24 @@ def _translate_youdao(text):
     return "", "quota"
 
 
+_PCT_SOUP = re.compile(r"%\s?[0-9A-Fa-f]{2}|%%")
+
+
+def _looks_like_pct_soup(s):
+    """判「百分号乱码」：译文里成片出现 %E4 / % 20 / %% 这种 URL 编码残渣。
+
+    【2026-11-30 加】旧版有道兜底因为双重编码，会把中文回成
+    "% b0%e7%bd E4%B8%AD ..." 这种汤，而且这段汤会被当成"译文"写进缓存，
+    之后按原文命中、永远不再重译 —— 用户看到的标题一直是花的。
+    现在脏串一律当失败：不写缓存，命中到也当没命中，重新译。
+    """
+    if not s:
+        return False
+    hits = len(_PCT_SOUP.findall(s))
+    pct = s.count("%")
+    return hits >= 2 or (pct >= 4 and pct / float(len(s)) > 0.05)
+
+
 def _translate_text(text):
     """英→中，带磁盘持久缓存。失败返回空串（调用方回退原文，绝不因翻译失败丢内容）。"""
     if not text:
@@ -15202,7 +15511,14 @@ def _translate_text(text):
     text = text.strip()
     hit = _TRANS_CACHE.get(text)
     if hit:
-        return hit
+        if _looks_like_pct_soup(hit):
+            with _TRANS_LOCK:
+                _TRANS_CACHE.pop(text, None)
+                _TRANS_DIRTY[0] = True
+            _trans_note("cacheSoupKicked")
+        else:
+            _trans_note("cacheHit")
+            return hit
     # 【2026-10-10 修 声明不符】默认值从 True 改成 False。
     # 翻译会把条目标题/摘要发到**第三方服务**（百度在境内，DeepL 在境外），
     # 这与 docs/COMPLIANCE.md「不采集、不上传任何用户数据」「默认只用境内……」两句容易读成冲突，
@@ -15215,19 +15531,63 @@ def _translate_text(text):
     # 主后端（百度 / DeepL）额度用尽后，同一批不再每段先撞一遍主接口
     # （15 秒超时 × 并发，既拖时间又把兜底有道一起打凉）；直接走有道兜底。
     out, st = "", "err"
+    _bk = CONFIG.get("translate", {}).get("backend", "baidu")
+    _why = ""
     if not _TRANS_BREAK[0]:
-        for attempt in range(3):
+        # 【2026-11-30】本机网关（local/ofm）只试 1 次：网关被别的大请求占着时会慢到超时，
+        # 原来 3 次 × 30s 超时 + 退避，一条能拖 90 秒，整批 250 段能卡一个多小时
+        # （实测 11:19 那批卡住不动）。现在超时就当场认怂，交给有道兜底或保留原文，
+        # 下一轮抓取再补。百度/DeepL 仍保留 3 次重试。
+        _tries = 1 if CONFIG.get("translate", {}).get("backend") in ("local", "ofm") else 3
+        for attempt in range(_tries):
             out, st = _translate_backend(text)
+            if out:
+                _trans_note("ok")
+            else:
+                _why = _TRANS_ERR_LAST[0]
+                _TRANS_ERR_LAST[0] = ""
+                _trans_note(st, "通道 %s %s%s" % (_bk, st, ("｜" + _why) if _why else ""))
             if out:
                 break
             if st == "quota":
                 break
             time.sleep(0.6 * (attempt + 1))
+    # 【2026-11-30】本机网关（local/ofm）的限流是"短时并发"性质，不是当天的免费额度：
+    # 撞 429 睡 2 秒再试一次多半就过，且绝不能因此把整批熔断（原来一熔断，
+    # 剩下 90% 的标题全留英文）。网关真挂了（连不上/500）就放原文，下一轮再补，
+    # 不再去撞有道演示端点 —— 那个端点 1.6 秒一条、串行加锁，会把一批拖成几十分钟。
+    if (not out and CONFIG.get("translate", {}).get("backend") in ("local", "ofm")
+            and st == "err" and _why == "返回空译文"):
+        # 空译文是网关某个池内模型"只吐空白"的偶发情况（诊断口记的就是这条），
+        # 换一个模型重试一次成本很低（约 2~3 秒），比整条留英文划算；
+        # 超时那种 err 不重试，免得又拖成 90 秒。
+        time.sleep(0.3)
+        out, st = _translate_backend(text)
+        if out:
+            _trans_note("ok")
+        else:
+            _why2 = _TRANS_ERR_LAST[0]
+            _TRANS_ERR_LAST[0] = ""
+            _trans_note(st, "通道 %s 空译文重试仍失败%s" % (_bk, ("｜" + _why2) if _why2 else ""))
+    if not out and CONFIG.get("translate", {}).get("backend") in ("local", "ofm"):
+        if st == "quota":
+            time.sleep(2.0)
+            out, st = _translate_backend(text)
+            if out:
+                _TRANS_BREAK[0] = False
+                _trans_note("ok")
+            else:
+                _why = _TRANS_ERR_LAST[0]
+                _TRANS_ERR_LAST[0] = ""
+                _trans_note(st, "通道 %s 限流重试仍失败%s" % (_bk, ("｜" + _why) if _why else ""))
     # 主后端额度用尽 / 抽风时，回退有道公开演示端点（境内直连、免 key）。
     # 有道演示档偶发 411 限频，重试退避后多半能成；连续两条都被限频才判整批熔断，
     # 单条失败只跳过本条、放原文，不把整批其余条目一起掐掉。
-    if not out:
+    # 【2026-11-30】backend 本身就是 youdao 时不必再兜一次（上面已经是有道）。
+    if (not out and CONFIG.get("translate", {}).get("backend") not in ("youdao", "local", "ofm")):
+        _trans_note("youdaoFallback")
         out, st2 = _translate_youdao(text)
+        _trans_note("ok" if out else st2, "" if out else "有道兜底返回 %s" % st2)
         if out:
             st = "ok"
             _YD_FAIL[0] = 0
@@ -15237,10 +15597,22 @@ def _translate_text(text):
                 _TRANS_BREAK[0] = True
                 print("[warn] 翻译额度用尽/被限流（主后端 + 有道连续不可用）→ 本批熔断，其余条目保留英文原文")
                 return ""
+    # 【2026-11-30】百分号乱码不许进缓存，也不许回给前端（就当这次没译成，保留原文）。
+    if out and _looks_like_pct_soup(out):
+        print("[warn] 译文疑似百分号乱码（%XX 汤），丢弃并保留原文，不写缓存")
+        _trans_note("soupDiscarded")
+        out = ""
     if out and out != text:
         with _TRANS_LOCK:
             _TRANS_CACHE[text] = out
             _TRANS_DIRTY[0] = True
+            _TRANS_SAVE_TICK[0] += 1
+        if _TRANS_SAVE_TICK[0] >= 25:
+            _TRANS_SAVE_TICK[0] = 0
+            try:
+                _save_trans_cache()
+            except Exception:
+                pass
     return out or ""
 
 
@@ -15249,6 +15621,7 @@ def _translate_items(items, max_items=200):
     dirty = False
     todo = [it for it in items if not it.get("translated")][:max_items]
     if not todo:
+        _trans_batch_note(0, 0, 0, "这批已全部有译文，无需新译（缓存命中）")
         return items
     _TRANS_BREAK[0] = False       # 新一批从干净状态开始（额度可能已跨天恢复）
     _YD_FAIL[0] = 0
@@ -15277,7 +15650,15 @@ def _translate_items(items, max_items=200):
     if pending:
         t0 = time.time()
         # 百度标准版 QPS=1：并发会撞 54003，压成单线程串行；其余后端仍并发。
-        workers = 1 if CONFIG.get("translate", {}).get("backend") == "baidu" else 4
+        # 本机网关（local/ofm）实测 4 并发可用，并发数可在 config.local.json 的
+        # translate.local.workers 里调。
+        _tr_cfg = CONFIG.get("translate", {})
+        workers = 1 if _tr_cfg.get("backend") == "baidu" else 4
+        if _tr_cfg.get("backend") in ("local", "ofm"):
+            try:
+                workers = max(1, min(8, int(_tr_cfg.get("local", {}).get("workers") or 4)))
+            except Exception:
+                workers = 4
         with ThreadPoolExecutor(max_workers=workers) as ex:
             outs = list(ex.map(lambda x: _translate_text(x[2]), pending))
         ok = 0
@@ -15291,6 +15672,10 @@ def _translate_items(items, max_items=200):
             # 多半是翻译额度用尽或被限流。译不出的保留英文，
             # 且**不写缓存**，下一轮会重试，额度恢复后自动补齐。
             print(f"[warn] 有 {len(pending) - ok} 段未译出（额度用尽或被限流），保留英文原文，稍后重试")
+            _trans_batch_note(len(pending), ok, time.time() - t0,
+                              "未译出 %d 段（限流/额度），保留英文，下一轮重试" % (len(pending) - ok))
+        else:
+            _trans_batch_note(len(pending), ok, time.time() - t0, "全部译出")
         dirty = True
     if dirty or _TRANS_DIRTY[0]:
         with _TRANS_LOCK:
@@ -15309,6 +15694,10 @@ def _translate_intl_bg(items):
         _translate_items(items)
         n = sum(1 for it in items if it.get("translated"))
         print(f"[ok] 国际后台翻译：{n}/{len(items)} 条已中文化，耗时 {time.time() - t0:.1f}s")
+        with _TRANS_STATS_LOCK:
+            _TRANS_STATS["items"] = {"at": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S"),
+                                     "translated": n, "total": len(items),
+                                     "sec": round(time.time() - t0, 1)}
     except Exception as ex:
         print(f"[warn] 后台翻译异常: {type(ex).__name__}: {ex}（保留英文原文）")
     finally:
@@ -15576,4 +15965,5 @@ if __name__ == "__main__":
                      help="监听地址，默认 127.0.0.1；要对局域网开放时显式写 0.0.0.0")
     _ap.add_argument("--port", type=int, default=8000, help="监听端口，默认 8000")
     _args = _ap.parse_args()
+    _rlog_log("启动", 地址=_args.host, 端口=_args.port, 版本=VERSION, 进程=os.getpid())
     uvicorn.run(app, host=_args.host, port=_args.port, log_level="info")

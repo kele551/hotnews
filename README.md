@@ -52,7 +52,7 @@
 
 ## 使用
 
-下载 [最新 Release](https://github.com/kele551/hotnews/releases) 里的 `hotnews-v1.6.2.exe`，双击运行，自动打开浏览器。
+下载 [最新 Release](https://github.com/kele551/hotnews/releases) 里的 `hotnews-v1.7.0.exe`，双击运行，自动打开浏览器。
 
 - 自动选端口（8000 起，被占则顺延）
 - 启动时自动检查更新（可关闭，见 `config.json`）
@@ -63,10 +63,10 @@
 
 ---
 
-## 数据源（v1.6.2）
+## 数据源（v1.7.0）
 
 <details>
-<summary><b>数据源（v1.6.2）</b>（点击展开）</summary>
+<summary><b>数据源（v1.7.0）</b>（点击展开）</summary>
 
 
 每个源都是**实测连通 + 带图**之后才加入的；实测失败的（无法访问、无图、停更）一律没有采用。
@@ -552,6 +552,10 @@ pyinstaller build_exe.spec --clean --noconfirm   # 产出 dist/热点新闻.exe
 - 本工具**不用于任何商业用途**，不含广告、不收费。
 - **不采集、不上传任何用户数据**；唯一会把"内容"发往第三方的路径是**可选的机器翻译，默认关闭**
   （打开后国际栏的英文标题/摘要会经第三方翻译服务转中文，详见 [COMPLIANCE.md](docs/COMPLIANCE.md) 第 3 节）。
+  翻译后端可用 `config.local.json` 里的 `translate.backend` 选：`baidu`（默认）/ `deepl` /
+  `youdao`（免 key 兜底）/ `local`（**v1.7.0 新增，可选**：交给本机自己的 OpenAI 兼容服务翻，
+  默认 `http://127.0.0.1:18900/v1`，配置在 `translate.local`，**这一档不出本机**；
+  **没有那个服务就别选它**，选错了只是翻译失败、保留英文原文，不影响抓新闻）。
 - 抓取范围仅限各站**公开的 RSS / JSON 接口与首页**（不使用任何登录态、不读取付费内容），
   每个源每轮刷新最多请求 1 次（默认 10 分钟一轮），不并发压站；站点若通过 robots.txt
   或接口说明表达不希望被访问，会按要求移除对应来源。
