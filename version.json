@@ -1,10 +1,10 @@
 {
-  "version": "1.7.0",
+  "version": "1.7.1",
   "launcher": {
-    "url": "https://github.com/kele551/hotnews/releases/download/v1.7.0/hotnews-v1.7.0.exe",
-    "pages_url": "https://kele551.github.io/hotnews/hotnews-v1.7.0.exe",
-    "sha256": "F23A5118A9D6F2A5EF09A200F43F175479F6310A2E661144D057A68EFC116648",
-    "size": 17375326
+    "url": "https://github.com/kele551/hotnews/releases/download/v1.7.1/hotnews-v1.7.1.exe",
+    "pages_url": "https://kele551.github.io/hotnews/hotnews-v1.7.1.exe",
+    "sha256": "BE502A978D617DD9E1B3338DE4F85B7E87DA90D6CE0B792014EF7E2EBF953DF6",
+    "size": 17381631
   },
-  "notes": "更新内容\n翻译后端：新增本机可选后端 + 修乱码病根\n· 新增 translate.backend = \"local\"：把英文标题/摘要交给本机自己的 OpenAI 兼容服务翻译\n（默认 http://127.0.0.1:18900/v1，配置在 translate.local 的 base_url / model / api_key / workers / timeout）。\n这一档不出本机，适合已经有本地模型网关的人；没起服务只是翻译失败、保留英文，不影响抓新闻。\n公开版默认仍是百度，仓库默认配置里 local 段一律留空。\n· 有道公开演示端点可以当主后端了（translate.backend = \"youdao\"，免 key、境内直连）。\n· 修掉百分号乱码病根：旧的有道兜底把网址编码做了两遍，服务端收到的不是中文，回吐\n\"% b0%e7%bd E4%B8%AD…\" 这种汤；更糟的是脏串被当成译文写进缓存、按原文命中后永不再重译。\n现在脏串一律不写缓存、命中到也当未命中重译，已清掉历史脏缓存。\n· 本机后端批次只试 1 次、撞 429 睡 2 秒再试一次，绝不因一次限流把整批熔断（原来一熔断剩下九成标题全留英文）。\n每译出 25 段就落一次缓存，中途关程序也不白翻。\n诊断口：新增「翻译通道」体检\n· /api/diag 多了 translate 计数块：后端/模型、尝试、成功、限流、失败、缓存命中、脏串拦截、\n有道兜底次数、最后一次成功与失败时间（含原因）、最近一批 x/y 段与耗时、国际条目中文化进度、缓存条数。\n· checks 里多一条「翻译通道」，与新闻池、新闻源、升级通道并列参与总判断；口径参照开源社区的\n健康检查写法（组件级状态 + 计数明细，不主动出网探测）。"
+  "notes": "更新内容\n错误上报：默认开启、可一键关闭\n· 新增匿名错误上报：只发错误类型 / 版本 / 日期 / 随机编号（9 字段白名单，脱敏后发送），\n绝不含新闻内容、网址、IP、本地路径、邮箱或错误原文。\n· 默认开启；不想发就在数据目录放 错误上报.local.json 写 {\"启用\": false}，重启即彻底关闭。\n· 上报失败静默：网络不通时只写本机日志，绝不影响抓新闻与阅读。\n· 限频保护：同一错误 60 秒去重、每分钟最多 10 条。\n· 诊断口 /api/diag 新增「错误上报」状态段（只显示开关与上次结果，不回显任何配置），\n新增 /api/report/test 自证端点。"
 }
