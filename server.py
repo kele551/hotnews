@@ -164,7 +164,19 @@ except Exception:                                  # noqa: BLE001
             return False
         @staticmethod
         def status():
-            return {'ok': None, 'msg': 'report module unavailable', 'ts': 0}
+            return {'ok': None, 'msg': 'report module unavailable', 'ts': 0, '队列': 0}
+        @staticmethod
+        def preview():
+            return {}
+        @staticmethod
+        def install(*a, **k):
+            return False
+        @staticmethod
+        def breadcrumb(*a, **k):
+            return None
+        @staticmethod
+        def shutdown():
+            return None
     _report = _ReportStub()
 
 
@@ -11016,6 +11028,11 @@ def _warmup():
     """
     TRAY.start()                 # 右下角托盘图标（非 Windows 静默降级，内部起线程）
     BALLOON.start()              # 右下角自绘气泡（系统通知被关也照样弹，内部起线程）
+    try:
+        _report.install(_RLOG_DIR, _RLOG_DIR, version=VERSION, build_id=VERSION,
+                        provider='hotnews', role='main')
+    except Exception:            # noqa: BLE001
+        pass
 
     def run():
         # —— 以下三件事与首屏无关，一律放在后台线程里做 ——
@@ -14938,7 +14955,8 @@ def api_diag():
                          "translate": self_diag.get("translate"),
                          "errors": errors, "tail": tail,
                          "错误上报": {"已开启": _report.enabled(_RLOG_DIR, _RLOG_DIR),
-                                                "状态": _report.status()}},
+                                                "状态": _report.status(),
+                                                "预览": _report.preview()}},
                         media_type="application/json; charset=utf-8")
 
 
@@ -14969,6 +14987,7 @@ def api_version():    # 【2026-10-09 修 中-5 / 中-6】多带三个诊断字�
 @app.get("/api/update/check")
 def api_update_check(request: Request):
     """手动检查更新：返回最新版本信息；有新版则顺带触发后台下载"""
+    _report.breadcrumb('update:check')
     # 【2026-10-10 补闸门】这个接口**有副作用**：一旦发现新版，它会在后台把升级包
     # 下载到固定路径、并写升级状态 —— 而它原来是**裸 GET、没有任何鉴权**。
     # 本机任意进程、或用户访问的任意网页（简单 GET，无预检）都能拿它去触发下载。
@@ -15232,6 +15251,10 @@ def api_quit(request: Request):
     _balloon_shown_flush()      # 常看常新 ③：os._exit 不走 atexit，播过名单在退出前落盘
 
     def _die():
+        try:
+            _report.shutdown()
+        except Exception:
+            pass
         time.sleep(0.6)
         os._exit(0)
 
