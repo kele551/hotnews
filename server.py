@@ -150,6 +150,39 @@ except Exception:                                   # noqa: BLE001
     def _rlog_summary(data_dir):                    # noqa: ARG001
         return ""
 
+# ── 错误上报（2026-12-01）：脱敏后 POST 共享错误库，默认开启、用户可一键关闭 ──
+# 模块坏了 / 用户关闭都不影响主流程（fail-open，全程 try/except）。
+try:
+    import 错误上报 as _report
+except Exception:                                  # noqa: BLE001
+    class _ReportStub(object):
+        @staticmethod
+        def report(*a, **k):
+            return False
+        @staticmethod
+        def enabled(*a, **k):
+            return False
+        @staticmethod
+        def status():
+            return {'ok': None, 'msg': 'report module unavailable', 'ts': 0}
+    _report = _ReportStub()
+
+
+def _report_base():
+    return _RLOG_DIR
+
+
+def _maybe_report(event, exc=None):
+    """真实错误点统一入口：异步上报，永不阻塞、永不抛异常。"""
+    try:
+        import threading as _th
+        _th.Thread(target=_report.report, args=(event, exc),
+                   kwargs={'base': _RLOG_DIR, 'cache_dir': _RLOG_DIR,
+                           'version': VERSION, 'build_id': VERSION},
+                   daemon=True).start()
+    except Exception:
+        pass
+
 # 【2026-10-07 教训】这里曾经把 httpx / feedparser 做成"懒加载代理"想省启动时间，
 # 结果 **RSS 全部抓不到**（feedparser 内部依赖模块级状态，代理包装后解析静默失败），
 # 科技栏目整个消失；而实测启动只快了 0.07 秒（4.70s → 4.63s）。
@@ -2605,6 +2638,7 @@ async def _rlog_middleware(request, call_next):
         resp = await call_next(request)
     except Exception as exc:                        # noqa: BLE001
         _rlog_error("请求异常", exc=exc, 路径=request.url.path)
+        _maybe_report("HTTP请求异常", exc=exc)
         raise
     if resp.status_code >= 400 and not request.url.path.endswith("favicon.ico"):
         # 浏览器每次都会自动要 favicon，找不到是常态，不算告警（鲸采影视同口径）
@@ -14902,8 +14936,22 @@ def api_diag():
                          "what": self_diag["what"], "checks": self_diag["checks"],
                          "verdict": self_diag["verdict"],
                          "translate": self_diag.get("translate"),
-                         "errors": errors, "tail": tail},
+                         "errors": errors, "tail": tail,
+                         "错误上报": {"已开启": _report.enabled(_RLOG_DIR, _RLOG_DIR),
+                                                "状态": _report.status()}},
                         media_type="application/json; charset=utf-8")
+
+
+@app.get("/api/report/test")
+def api_report_test():
+    """手动验证上报链路（仅本机排障）：只回报开没开/成功没有，不回显 key/URL/字段。"""
+    if not _report.enabled(_RLOG_DIR, _RLOG_DIR):
+        return JSONResponse({"ok": False, "已开启": False,
+                             "msg": "错误上报已被用户关闭；在 错误上报.local.json 里设 启用=true 开启"})
+    _report.report("上报链路测试", base=_RLOG_DIR, cache_dir=_RLOG_DIR,
+                   version=VERSION, build_id=VERSION)
+    st = _report.status()
+    return JSONResponse({"ok": bool(st.get("ok")), "已开启": True, "状态": st})
 
 
 @app.get("/api/version")

@@ -20,7 +20,7 @@
 <img alt="Category" src="https://img.shields.io/badge/分类-应用软件-blue?style=flat-square">
 <img alt="Single File" src="https://img.shields.io/badge/形态-单文件exe-blue?style=flat-square">
 <img alt="Free" src="https://img.shields.io/badge/费用-免费无广告-brightgreen?style=flat-square">
-<img alt="No Tracking" src="https://img.shields.io/badge/用户数据-不采集不上传-green?style=flat-square">
+<img alt="Privacy" src="https://img.shields.io/badge/用户数据-只发脱敏错误记录可关闭-green?style=flat-square">
 
 <a href="https://github.com/kele551/hotnews/releases"><img alt="Download from GitHub" src="https://img.shields.io/badge/%F0%9F%93%A5_%E4%B8%8B%E8%BD%BD-GitHub%E4%B8%BB%E6%BA%90-24292f?style=flat-square&logo=github&logoColor=white&labelColor=3d4552"></a>
 <a href="https://github.com/kele551/hotnews"><img alt="GitHub source" src="https://img.shields.io/badge/%F0%9F%90%99_%E6%BA%90%E7%A0%81-GitHub%E4%B8%BB%E6%BA%90-24292f?style=flat-square&logo=github&logoColor=white&labelColor=3d4552"></a>
@@ -550,7 +550,7 @@ pyinstaller build_exe.spec --clean --noconfirm   # 产出 dist/热点新闻.exe
 - 所有新闻内容的**版权归原网站所有**；每条新闻都保留并显示**原文链接**，点击即跳转到来源网站。
 - 图片通过链接直接引用源站（**直链引用**，不复制、不转存到本工具的分发渠道或服务器）。
 - 本工具**不用于任何商业用途**，不含广告、不收费。
-- **不采集、不上传任何用户数据**；唯一会把"内容"发往第三方的路径是**可选的机器翻译，默认关闭**
+- 除默认发送、可一键关闭的脱敏错误记录（只含错误类型/版本/日期/随机编号）外，**不采集、不上传任何用户数据**；另一会把"内容"发往第三方的路径是**可选的机器翻译，默认关闭**
   （打开后国际栏的英文标题/摘要会经第三方翻译服务转中文，详见 [COMPLIANCE.md](docs/COMPLIANCE.md) 第 3 节）。
   翻译后端可用 `config.local.json` 里的 `translate.backend` 选：`baidu`（默认）/ `deepl` /
   `youdao`（免 key 兜底）/ `local`（**v1.7.0 新增，可选**：交给本机自己的 OpenAI 兼容服务翻，
