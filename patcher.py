@@ -24,6 +24,7 @@ import shutil
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -297,6 +298,10 @@ def check_once() -> str:
             _log(f"补丁 seq={seq} 已落盘（{len(files)} 个文件），下次启动生效")
             return f"已下载 seq={seq}，下次启动生效"
         except Exception as e:
+            # 清单还没发时是 404：这是常态，不当故障刷日志
+            if isinstance(e, urllib.error.HTTPError) and e.code == 404:
+                last = "暂无补丁（清单还没发）"
+                continue
             last = f"{base} 不可用：{e}"
             continue
     return last
