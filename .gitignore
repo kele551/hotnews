@@ -54,3 +54,7 @@ download.txt
 远端开关.json
 运行标记-*.json
 崩溃转储.txt
+
+# 热更补丁的本地状态（不进仓库）
+.hotpatch/
+hotpatch.log

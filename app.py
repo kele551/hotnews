@@ -17,12 +17,31 @@ import webbrowser
 # 打包后 sys.path 不含 exe 同级目录，显式补上，保证 import server 有效
 if getattr(sys, "frozen", False):
     sys.path.insert(0, os.path.dirname(os.path.abspath(sys.executable)))
+# 非打包态也补上脚本同级目录：热更下来的同名模块才能优先加载
+else:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+# 【2026-12-02 热更通道】先把上一次没自证过的补丁退回去，再加载业务代码。
+# 顺序不能反：boot() 要赶在 import server 之前改文件，否则加载的还是坏补丁。
+try:
+    import patcher
+    patcher.boot()
+except Exception as _pe:
+    patcher = None
+    print(f"[warn] 热更通道不可用（不影响启动）: {_pe}")
 
 import uvicorn  # noqa: E402
 from server import app, VERSION, BASE_DIR, LOG_PATH  # noqa: E402
 import server  # noqa: E402  供启动时写入真实访问地址（通知点击跳转用）
 
 PORT_START = 8000
+# 【2026-12-02】自测/隔离用：允许从环境变量起一个独立实例，别跟用户正在跑的抢端口。
+try:
+    _ps = int(os.environ.get("HOTNEWS_PORT_START") or 0)
+    if 1024 <= _ps <= 60000:
+        PORT_START = _ps
+except Exception:
+    pass
 PORT_TRIES = 15
 
 
@@ -138,6 +157,12 @@ def main():
 
     url = f"http://127.0.0.1:{port}"
     server.APP_URL = url   # 供右下角通知点击跳转
+    if patcher:
+        # 起来之后自证健康（清掉 pending），再在后台看有没有新补丁；不阻塞启动
+        try:
+            patcher.start_watchdog(port)
+        except Exception as _pe:
+            print(f"[warn] 热更守护启动失败（不影响使用）: {_pe}")
     print("=" * 52)
     print(f"  热点新闻检索  v{VERSION}")
     print(f"  访问地址:  {url}")

@@ -208,6 +208,10 @@ from fastapi.staticfiles import StaticFiles  # noqa: E402
 
 import updater  # noqa: E402
 import static_heal  # noqa: E402  【2026-10-18 修】静态界面文件自愈（见 static_heal.py 文件头）
+try:  # 【2026-12-02】热更通道：只读状态，导入失败不影响主程序
+    import patcher  # noqa: E402
+except Exception:  # pragma: no cover
+    patcher = None
 
 
 def _res(rel):
@@ -14980,6 +14984,8 @@ def api_version():    # 【2026-10-09 修 中-5 / 中-6】多带三个诊断字�
                          "pid": os.getpid(),
                          "uptime": int(time.time() - _START_TS),
                          "poolTimeouts": _POOL_TIMEOUTS[0],
+                         # 【2026-12-02】热更补丁序号：0=原版；>0=已装脚本补丁（版本号不变）
+                         "patchSeq": (patcher.installed_seq() if patcher else 0),
                          "updatedAt": datetime.now(CST).strftime("%Y-%m-%d %H:%M:%S")},
                         media_type="application/json; charset=utf-8")
 
