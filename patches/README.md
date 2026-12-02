@@ -10,8 +10,12 @@ $t  = 'F:\Harness\projects\热点新闻\repo'
 # 1) 把改好的文件放进一个暂存目录（路径要与 exe 同级，例如 server.py）
 & $py "$t\tools\热更原型.py" pack --app hotnews --seq <下一个序号> --src <暂存目录> `
     --files server.py --out "$t\patches" --min-launcher 1.8.0
-# 2) 只提交补丁三件套（zip + patch.json + patch.sig）
-git -C $t add patches; git -C $t commit -m "patch: seq <n> 修 xxx"; git -C $t push
+# 2) 同一份字节复制到 docs/patches（Pages 备源，别重打，重打时间戳不同签名就变了）
+Copy-Item "$t\patches\patch.json","$t\patches\patch.sig","$t\patches\hotnews-patch-<n>.zip" "$t\docs\patches" -Force
+
+# 3) 提交补丁三件套（zip 被 *.zip 忽略，要 -f）
+git -C $t add patches docs/patches; git -C $t add -f patches/*.zip docs/patches/*.zip
+git -C $t commit -m "patch: seq <n> 修 xxx"
 ```
 
 ## 规矩
