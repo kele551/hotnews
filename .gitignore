@@ -6,6 +6,8 @@ dist/
 # Pages 兜底线路：docs/ 里的当前版 exe 要入库供 github.io 静态托管
 !docs/*.exe
 *.zip
+!patches/*.zip
+!docs/patches/*.zip
 *.log
 __pycache__/
 *.pyc
