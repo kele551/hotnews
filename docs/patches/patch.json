@@ -1,8 +1,8 @@
 {
   "app": "hotnews",
-  "created": "2026-12-02 13:25:49",
+  "created": "2026-12-02 13:37:52",
   "files": {
-    "patcher.py": "8f7e8b4f3b98aca15d7a509efd1560825dcb6ca2410661249c7728017d5a8f8a"
+    "patcher.py": "822d2b900a5e8ceac2eee2fa4b46ea2d9336e1af1624c4db4852e844b204aff1"
   },
   "min_launcher": "1.8.0",
   "seq": 1

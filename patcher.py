@@ -33,6 +33,7 @@ APP_NAME = "hotnews"
 PUBKEY_HEX = "f6931bd24749559c36fc14aa8fcdedd638502fec39bb010ef505a120f9a2dfbd"
 RAW_BASE = "https://raw.githubusercontent.com/kele551/hotnews/main/patches"
 PAGES_BASE = "https://kele551.github.io/hotnews/patches"
+JSD_BASE = "https://cdn.jsdelivr.net/gh/kele551/hotnews@main/patches"
 MAX_ZIP_BYTES = 20 * 1024 * 1024
 STATE = ".hotpatch"
 CHECK_INTERVAL_S = 6 * 3600
@@ -85,7 +86,7 @@ def _sha256(p: Path) -> str:
 
 def _bases() -> list[str]:
     env = (os.environ.get("HOTNEWS_PATCH_BASE") or "").strip().rstrip("/")
-    return [env] if env else [RAW_BASE, PAGES_BASE]
+    return [env] if env else [RAW_BASE, PAGES_BASE, JSD_BASE]
 
 
 def installed_seq() -> int:
