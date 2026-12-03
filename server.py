@@ -12455,7 +12455,10 @@ OSS_OLD_MIN_STARS = 2000
 OSS_OLD_PUSH_DAYS = 7
 OSS_OLD_PER_PAGE = 100
 OSS_OLD_MAX_PAGE = 4         # 每轮换一页，四轮扫 400 条，总星不高但突然爆的老仓也能轮到
-OSS_OLD_TTL = 6 * 3600
+# 【2026-12-03】6h→1h：长期快照按仓库名记基准，页翻得越快、同一页回访间隔越短，
+# 速榜真实净增出值越快（原来一整轮 24h 才回到第一页，用户看到的就是长期空白）。
+# 每小时 1 次搜索请求，量级无感。
+OSS_OLD_TTL = 1 * 3600
 OSS_OLD_FAIL_TTL = 600
 _OSS_OLD_CACHE_FILE = os.path.join(
     os.getenv("LOCALAPPDATA") or tempfile.gettempdir(), "hotnews", "oss_old_cache.json")
@@ -12648,6 +12651,11 @@ OSS_SPEED_SEED_TTL = 3 * 60
 # 【2026-11-12 十六修】基准最长保留 24 小时：只在这一路确实观测到涨星时才推进，
 # 超时无条件换新基准，避免把「最近一段时间的真实净增」拖成长期平均数。
 OSS_SPEED_BASE_MAX_AGE = 24 * 3600
+# 【2026-12-03 修速榜恒空】老仓池每轮换一页（page 1→4 循环），旧的「整批覆盖」基准
+# 会让基准仓库集合和本批集合错开、按 title 匹配不上 → 速榜永远空。改成按仓库名记
+# 各自的上次星标+时刻（dict 快照），下次轮到这一页仍能和自己的历史做差。
+# 单个仓库快照超过这个时长没再出现，视为过期丢弃，不拿几天前的旧值冒充本轮净增。
+OSS_SPEED_SNAP_MAX_AGE = 3 * 24 * 3600
 _OSS_SPEED_CACHE_FILE = os.path.join(
     os.getenv("LOCALAPPDATA") or tempfile.gettempdir(), "hotnews", "oss_speed_cache.json")
 # 【2026-11-28 四榜分工】速榜只吃老仓池，基准只留 "old" 这一路；
@@ -12674,6 +12682,9 @@ OSS_WATCH_TOPIC_PER_TAG = 6
 OSS_WATCH_INACTIVE_DAYS = 365
 _OSS_WATCH_CACHE_FILE = os.path.join(
     os.getenv("LOCALAPPDATA") or tempfile.gettempdir(), "hotnews", "oss_watch_cache.json")
+# 【2026-12-03】缓存版本号：本机映射表/锚定仓变了就 bump，旧盘缓存作废、启动立即重建，
+# 不用等 6 小时 TTL 才能看到新锚定仓。改动映射表时记得同步 +1。
+_OSS_WATCH_VER = 2
 _OSS_WATCH = {"ts": 0.0, "items": [], "note": "", "next_try": 0.0, "matched": []}
 _OSS_WATCH_LOCK = threading.Lock()
 _OSS_WATCH_BUSY = [False]
@@ -13901,6 +13912,94 @@ def _kick_oss_week(force=False):
 # 建库 30 天以上、近 7 天还在推、累计 ≥ 2000 星的老仓库 —— 它跟月榜（8~30 天新建）、
 # 周榜（7 天新建）的池子天然不重叠，四档才真的变成四件事。
 
+# 【2026-12-03 速榜实时化】搜索接口的星标字段有 1~3 小时索引延迟（2026-12-03 实测：
+# public-apis 搜索报 502696、REST /repos 实时 502699），老仓池按搜索星标做差，
+# 刚涨的星要等 1~3 小时才见得到、赶不上换批就整批 delta=0 → 速榜长期空白。
+# 候选发现继续走搜索（选哪些仓库进池不怕延迟）；**出值的星标**改逐仓打
+# REST /repos 实时核对。星标变化慢，配 If-None-Match 条件请求：304 不计配额，
+# 匿名 60 次/小时也够用；有 PAT 时额度更宽裕（_github_headers 已自动带上）。
+OSS_RT_MAX = 60          # 单轮最多核对多少仓（老仓池一批 ≤ 50，留余量）
+OSS_RT_TIMEOUT = 8       # 单仓超时秒数：串行一圈最坏也要几十秒，兜住别拖死后台线程
+_OSS_RT_LOCK = threading.Lock()
+_OSS_RT = {}             # full_name -> {"stars": int, "etag": str, "ts": float}（随老仓池缓存落盘）
+
+
+def _oss_rt_fetch_one(full_name, etag=""):
+    """单仓 GET /repos/{full_name}。返回 (stars|None, etag|None, rate_low)：
+    stars=None 表示这次没拿到新值（304 / 失败，用缓存兜）；rate_low=True 表示
+    配额见底（x-ratelimit-remaining<10 或被限频），调用方要立刻收手。"""
+    hdrs = _github_headers()
+    if etag:
+        hdrs["If-None-Match"] = etag
+    url = "https://api.github.com/repos/" + full_name
+    try:
+        r = _CLIENT.get(url, timeout=OSS_RT_TIMEOUT, headers=hdrs)
+    except Exception:
+        return None, None, False
+    if r.status_code == 304:
+        # 条件请求命中：星标没变，不算配额，用上次的值即可
+        return None, (etag or None), False
+    if r.status_code == 200:
+        try:
+            stars = int(r.json().get("stargazers_count") or 0)
+        except Exception:
+            return None, None, False
+        try:
+            remaining = int(r.headers.get("x-ratelimit-remaining") or 99)
+        except Exception:
+            remaining = 99
+        return stars, (r.headers.get("ETag") or "").strip() or None, remaining < 10
+    if r.status_code in (403, 429):
+        # 配额打光 / 被限频：本轮收手，别把匿名 60/h 打穿把别的 GitHub 调用也拖死
+        print("[warn] 速榜实时星标: 配额受限（HTTP %d），本轮提前收手" % r.status_code)
+        return None, None, True
+    return None, None, False
+
+
+def _oss_rt_apply(items, fetch=None):
+    """把老仓池一批条目的星标换成 REST /repos 实时值，返回核对成功的仓数。
+
+    · 200 → 新星标覆盖条目并进缓存；
+    · 304 → 用上次缓存的星标覆盖条目（缓存比滞后的搜索值新）；
+    · 无缓存又没拿到 → 条目保持搜索值不动；
+    · 配额见底 → 立刻收手，剩下的仓库留下一轮（它们在 snaps 里有自己的历史，不亏）。
+    fetch 可注入（单测不打真网络）。只改 stars 字段，不动其余展示字段与名次基准。
+    """
+    names = []
+    for it in items:
+        t = (it.get("title") or "").strip()
+        if OSS_NAME_RX.match(t) and t not in names:
+            names.append(t)
+    names = names[:OSS_RT_MAX]
+    if not names:
+        return 0
+    with _OSS_RT_LOCK:
+        etags = {k: (v.get("etag") or "") for k, v in _OSS_RT.items()}
+    _f = fetch or _oss_rt_fetch_one
+    done = 0
+    for name in names:
+        stars, etag, rate_low = _f(name, etags.get(name, ""))
+        if stars is None and etag is None:
+            if rate_low:
+                break
+            continue                      # 网络抖动等：这仓保持搜索值
+        with _OSS_RT_LOCK:
+            prev = _OSS_RT.get(name) or {}
+            if stars is None:
+                stars = int(prev.get("stars") or 0)
+                if stars <= 0:
+                    continue              # 304 但没有可用缓存：不动条目
+            _OSS_RT[name] = {"stars": int(stars),
+                             "etag": etag or prev.get("etag") or "",
+                             "ts": time.time()}
+        for it in items:
+            if (it.get("title") or "").strip() == name:
+                it["stars"] = int(stars)
+        done += 1
+        if rate_low:
+            break
+    return done
+
 
 def _oss_old_refresh():
     """抓一轮老仓池：建库 30 天以上、近 7 天有推送、累计 ≥ 2000 星，按星标查 100 条。
@@ -13948,6 +14047,14 @@ def _oss_old_refresh():
             _OSS_OLD["note"] = "抓到 0 条"
         print("[warn] 开源老仓池: 抓到 0 条")
         return 0
+    # 【2026-12-03 速榜实时化】出值星标逐仓 REST 实时核对（绕开搜索索引 1~3h 延迟）；
+    # 失败不拦路：核对不上就保持搜索值，老链路照走。放在写缓存前，
+    # 落盘的那份就是核对后的星标，重启回来也不回退。
+    try:
+        _rt = _oss_rt_apply(items)
+        print("[ok] 开源速榜: 实时星标核对 %d/%d 仓" % (_rt, len(items)))
+    except Exception as ex:
+        print("[warn] 开源速榜实时星标核对异常: %s" % type(ex).__name__)
     with _OSS_OLD_LOCK:
         _OSS_OLD["items"] = items
         _OSS_OLD["ts"] = time.time()
@@ -13980,6 +14087,16 @@ def _oss_old_load_disk():
             _OSS_OLD["ts"] = float(d.get("ts") or 0)
             _OSS_OLD["page"] = int(d.get("page") or 1)
             _OSS_OLD["note"] = "本机缓存"
+        # 【2026-12-03 速榜实时化】ETag 缓存一起读回：重启后第一轮 304 不计配额，
+        # 不然每次重启都要重花 50 次请求把额度烧一遍。
+        try:
+            rt = d.get("rt") or {}
+            if isinstance(rt, dict):
+                with _OSS_RT_LOCK:
+                    _OSS_RT.update({k: v for k, v in rt.items()
+                                    if isinstance(v, dict) and v.get("etag")})
+        except Exception:
+            pass
         return len(items)
     except Exception:
         return 0
@@ -13991,6 +14108,8 @@ def _oss_old_save_disk():
         with _OSS_OLD_LOCK:
             blob = {"ts": _OSS_OLD["ts"], "page": _OSS_OLD.get("page") or 1,
                     "items": _OSS_OLD["items"]}
+        with _OSS_RT_LOCK:
+            blob["rt"] = dict(_OSS_RT)
         with open(_OSS_OLD_CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(blob, f, ensure_ascii=False)
     except Exception as ex:
@@ -14053,9 +14172,14 @@ def _oss_speed_fallback(it, now_ts):
 def _oss_speed_measure(items, prev, now_ts, window):
     """某一路刚换批：拿这一路上一次的星标快照算每条的净增速度。**纯函数**。
 
-    prev = {"ts": 上批换批时刻, "stars": {仓库名: 星标数}}；ts 为 0 就是首轮。
+    prev = {"ts": 上批换批时刻, "stars": {仓库名: 星标数},
+            "snaps": {仓库名: {"stars": 星标数, "ts": 该仓库上次被观测时刻}}}。
+    ts / stars 为旧整批基准（兼容旧缓存与旧单测）；snaps 是 2026-12-03 新增的按仓库
+    长期快照 —— 老仓池每轮换页，整批基准会错开、按 title 匹配不上导致速榜恒空，
+    改成每个仓库和自己的历史比，翻页也能算真值。有 snaps 时优先用它。
     """
     stars_map = (prev or {}).get("stars") or {}
+    snaps = (prev or {}).get("snaps") or {}
     pts = float((prev or {}).get("ts") or 0)
     hours = 0.0
     if pts and now_ts and now_ts > pts:
@@ -14065,20 +14189,31 @@ def _oss_speed_measure(items, prev, now_ts, window):
         if not isinstance(it, dict):
             continue
         d = dict(it)
-        base = stars_map.get(d.get("title"))
-        has = bool(hours and base is not None)
+        title = d.get("title")
+        # 按仓库自己的快照算：每个仓库有自己的基准星标和基准时刻，
+        # 间隔也是它自己的（轮到这一页才更新，所以可能是几天前，用 MAX_AGE 兜住）。
+        snap = snaps.get(title) if snaps else None
+        if isinstance(snap, dict):
+            base = snap.get("stars")
+            s_ts = float(snap.get("ts") or 0)
+            item_hours = (max(OSS_SPEED_MIN_HOURS, (now_ts - s_ts) / 3600.0)
+                          if s_ts and now_ts > s_ts else 0.0)
+        else:
+            base = stars_map.get(title)
+            item_hours = hours          # 旧整批基准：沿用全局间隔
+        has = bool(item_hours and base is not None)
         delta = 0
         if has:
             try:
                 delta = max(0, int(d.get("stars") or 0) - int(base))
             except Exception:
                 delta = 0
-        speed = round(delta / hours, 1) if has else 0.0
-        speed_day = round(delta / hours * 24, 1) if has else 0.0
+        speed = round(delta / item_hours, 1) if has else 0.0
+        speed_day = round(delta / item_hours * 24, 1) if has else 0.0
         d["delta"] = delta
         d["speed"] = speed                # 星/小时：内部排序用（与星/天线性等价）
         d["speed_day"] = speed_day        # 星/天：页面展示与摘要用（用户 11-12 定）
-        d["speed_hours"] = round(hours, 2)
+        d["speed_hours"] = round(item_hours, 2)
         d["has_speed"] = has
         d["speed_window"] = int(window)
         d["velocity"] = 0   # 这一档按净增排，别再显示周榜那颗「日均涨星」徽章
@@ -14089,7 +14224,7 @@ def _oss_speed_measure(items, prev, now_ts, window):
         # 别再写「近 N 天新建」——那会让用户以为速榜和周榜/月榜是同一池子。
         if has:
             head = "GitHub 老仓加速（建库 %d 天以上）· 近 %.1f 小时净增 %d 星（折合 %.1f 星/天）" % (
-                int(window), hours, delta, speed_day)
+                int(window), item_hours, delta, speed_day)
         else:
             head = "GitHub 老仓加速（建库 %d 天以上）· 首轮暂无对比" % int(window)
         d["desc"] = (head + suffix)[:240]
@@ -14184,7 +14319,7 @@ def _oss_speed_load_disk():
                  if x.get("has_speed") and int(x.get("delta") or 0) > 0]
         # 【关键】基准必须先于 items 空判断恢复，否则重启后又拿空基准重算。
         _po = d.get("prev_old") or {}
-        if not items and not (_po.get("stars") or {}):
+        if not items and not (_po.get("stars") or {}) and not (_po.get("snaps") or {}):
             return 0
         with _OSS_SPEED_LOCK:
             _OSS_SPEED["items"] = items
@@ -14199,7 +14334,8 @@ def _oss_speed_load_disk():
                                           (d.get("ts") if items else 0) or 0)
             _OSS_SPEED["old_rows"] = _oss_speed_normalize(d.get("old_rows") or [])
             _OSS_SPEED_PREV["old"] = {"ts": float(_po.get("ts") or 0),
-                                      "stars": _po.get("stars") or {}}
+                                      "stars": _po.get("stars") or {},
+                                      "snaps": _po.get("snaps") or {}}
         return len(items)
     except Exception:
         return 0
@@ -14249,13 +14385,22 @@ _OSS_INSTALLED_MAP = [
     (["splayer"],
      ["music player", "audio player", "music streaming"],
      ["imsyy/SPlayer-Next", "navidrome/navidrome", "beetbox/beets"]),
-    (["firefox"],
+    # 【2026-12-03】补 Brave：注册表显示名就是「Brave」，不含 browser 字样，旧关键词扫不到。
+    # 锚定仓用官方主仓 brave/brave-browser（browser-laptop 是 2019 年弃用的旧版，不再当代表）。
+    (["firefox", "chrome", "chromium", "edge", "brave", "browser", "浏览器"],
      ["open source web browser", "browser engine"],
-     ["mozilla-firefox/firefox"]),
-    (["thunderbird"],
+     ["mozilla-firefox/firefox", "ungoogled-software/ungoogled-chromium", "brave/brave-browser"]),
+    (["thunderbird", "foxmail"],
      ["open source email client", "email client"],
      ["thunderbird/thunderbird-android"]),
-    (["libreoffice"],
+    # 【2026-12-03】MR Office（MR Note 出品的开源 AI 办公套件）锚定它自己的仓：
+    # 安装目录 app-update.yml 更新源指向 github.com/XinaTian/MROffice（实测 2026-12 在更），
+    # 必须放在通用办公行前面，否则用户装了 MR Office 榜上却看不到它本尊。
+    (["mr office", "mrnote"],
+     ["open source office suite", "office productivity suite"],
+     ["XinaTian/MROffice"]),
+    (["libreoffice", "wps office", "wps", "onlyoffice", "mr office",
+      "microsoft office", "office suite", "office 办公"],
      ["open source office suite", "office productivity suite"],
      ["LibreOffice/core", "onlyoffice/documentserver", "collaboraonline/online"]),
     (["bili23", "bilibili downloader", "yt-dlp", "yt-dlp-gui"],
@@ -14267,6 +14412,14 @@ _OSS_INSTALLED_MAP = [
     (["bandizip", "7-zip", "7zip", "winrar"],
      ["file archiver", "archive compression"],
      ["ip7z/7zip"]),
+    # 【2026-12-03】办公/浏览器换成国产或商业软件后也要能跟得上：微信/QQ 走开源
+    # 即时通讯方向，输入法走开源 IME 方向（锚定仓只收确实存在的高口碑开源项目）。
+    (["微信", "wechat", "qq"],
+     ["open source instant messenger", "self hosted chat"],
+     ["signalapp/Signal-Desktop", "matrix-org/matrix-react-sdk"]),
+    (["输入法", "input method", "sogou", "微信输入法"],
+     ["open source input method", "ime engine"],
+     ["rime/rime", "fcitx/fcitx5"]),
     # Python 只是运行时环境（不是用户在用的应用），不给方向词、不推 Python 生态头部。
     (["python"],
      [],
@@ -14286,7 +14439,7 @@ _OSS_FALLBACK_MAP = [
     (["bandizip", "7-zip", "7zip", "winrar", "压缩", "解压"],
      ["open source file archiver", "archive extraction"],
      ["ip7z/7zip"]),
-    (["firefox", "chrome", "edge", "browser", "浏览器"],
+    (["firefox", "chrome", "edge", "brave", "browser", "浏览器"],
      ["open source web browser"],
      ["mozilla-firefox/firefox"]),
     (["webtype", "输入法", "wetype"],
@@ -14363,9 +14516,10 @@ def _oss_installed_map(names):
                     repos.append(r)
 
     _consume(_OSS_INSTALLED_MAP)
-    if not kws and not repos:
-        # 主表没扫到开源软件：退一步按在用软件类别找同类开源替代品。
-        _consume(_OSS_FALLBACK_MAP)
+    # 【2026-12-03】主表 + 兜底表都扫（不再短路）：用户换了浏览器/办公软件后，
+    # 旧的 firefox/libreoffice 还留在机器上，主表命中它们就跳过兜底 → 新软件永远进不来。
+    # 两张表内部各自去重（seen_kw / seen_repo / seen_match），不会重复推同一方向。
+    _consume(_OSS_FALLBACK_MAP)
     return kws, repos, matched
 
 
@@ -14427,6 +14581,10 @@ def _oss_watch_load_disk():
             return 0
         with open(_OSS_WATCH_CACHE_FILE, "r", encoding="utf-8") as f:
             d = json.load(f)
+        if d.get("ver") != _OSS_WATCH_VER:
+            print("[warn] 本机推荐榜缓存版本不符（盘 %s != 现 %s），作废重建"
+                  % (d.get("ver"), _OSS_WATCH_VER))
+            return 0
         items = d.get("items") or []
         if not isinstance(items, list) or not items:
             print("[warn] 本机推荐榜缓存为空: %s" % _OSS_WATCH_CACHE_FILE)
@@ -14447,7 +14605,7 @@ def _oss_watch_save_disk():
     try:
         os.makedirs(os.path.dirname(_OSS_WATCH_CACHE_FILE), exist_ok=True)
         with _OSS_WATCH_LOCK:
-            d = {"ts": _OSS_WATCH["ts"], "items": _OSS_WATCH["items"],
+            d = {"ver": _OSS_WATCH_VER, "ts": _OSS_WATCH["ts"], "items": _OSS_WATCH["items"],
                  "matched": _OSS_WATCH.get("matched") or []}
         with open(_OSS_WATCH_CACHE_FILE, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False)
@@ -14537,6 +14695,40 @@ def _oss_watch_topic_search(topic):
     return payload.get("items") or []
 
 
+def _oss_watch_relevant(item, keywords):
+    """判断搜索召回的一条是否真的和本机已装软件方向相关（纯函数，不联网）。
+
+    【2026-12-03】GitHub 关键词按星标搜，会把方向词里的通用英文词命中到无关高星大仓：
+    搜 "open source web browser" 召回 free-programming-books（books 命中不到，是
+    programming 的泛化）、搜 "open source office suite" 召回 transformers、sherlock
+    （完全不相干）。判据只认「方向词里的实词在仓库名/简介里成词出现」，且排除掉
+    学习资料 / 激活脚本 / 通用 AI 框架这类和"本机软件同类应用"无关的东西。
+    """
+    hay = " ".join([str(item.get("title") or ""), str(item.get("desc_en") or ""),
+                    " ".join(item.get("topics") or [])]).lower()
+    if not hay:
+        return False
+    # 明显和数据点无关的高星品类：学习资料、激活脚本、通用 AI 框架、安全扫描工具 —— 
+    # 它们会靠星标碾压真正的同类应用，但不是"能替你干活的本机软件"。
+    _OFF_TOPIC = ("programming-books", "free-programming-books", "activation-scripts",
+                  "huggingface/transformers", "sherlock-project/sherlock",
+                  "awesome-", "interview", "roadmap", "system-design")
+    if any(t in hay for t in _OFF_TOPIC):
+        return False
+    # 方向词去掉通用修饰（open source / self hosted / software / app / client 等）后，
+    # 剩下的实词至少有一个在条目里成词出现，才算相关。
+    _GENERIC = {"open", "source", "self", "hosted", "software", "app", "application",
+                "client", "tool", "tools", "free", "best", "alternative"}
+    for kw in (keywords or []):
+        words = [w for w in re.split(r"[^a-z0-9+]+", str(kw).lower()) if w]
+        solid = [w for w in words if w not in _GENERIC and len(w) >= 3]
+        if not solid:
+            continue
+        if any(w in hay for w in solid):
+            return True
+    return False
+
+
 def _oss_better_peer(bench, stars):
     """同类更优判定（纯函数）：星标达到锚定基准的 1.5 倍、且至少高出 1000 星才算更优。"""
     bench, stars = int(bench or 0), int(stars or 0)
@@ -14589,12 +14781,20 @@ def _oss_watch_refresh():
                 seen_name.add(r.get("full_name"))
                 raw_rows.append(r)
     use_tr = bool(CONFIG.get("translate", {}).get("enabled", False))
+    # 【2026-12-03】多留一倍余量：相关性过滤会挡掉搜索召回的无关高星项目，
+    # 挡完还要够 OSS_WATCH_LIMIT 条（与三榜的 OSS_POOL_EXTRA 同一个道理）。
     items = _oss_items_from_payload(
-        {"items": raw_rows}, days=OSS_WINDOW_DAYS, limit=OSS_WATCH_LIMIT,
+        {"items": raw_rows}, days=OSS_WINDOW_DAYS, limit=OSS_WATCH_LIMIT * 2,
         today=datetime.now(CST), translate=(_translate_text if use_tr else None),
         keep_pinned=True, inactive_days=OSS_WATCH_INACTIVE_DAYS)
-    # 锚定条目保底入选（构造时已留位）；整榜统一按累计星标降序，锚定不占固定前排。
-    items.sort(key=lambda x: (-int(x.get("stars") or 0), str(x.get("title") or "").lower()))
+    # 【2026-12-03】过滤搜索召回噪音：关键词按星标搜会把 free-programming-books、
+    # transformers、sherlock 这类高星大仓带进来，它们跟本机已装软件的方向无关。
+    # 锚定仓（pinned）是本机已装软件的直接代表，豁免这道闸。
+    items = [it for it in items if it.get("pinned") or _oss_watch_relevant(it, keywords)]
+    # 锚定优先（用户 2026-12-03 定）：本机已装软件对应的锚定仓排前面，
+    # 才换的浏览器/办公软件一眼能看到；同类延伸按星标排在后面。
+    items.sort(key=lambda x: (not x.get("pinned"),
+                              -int(x.get("stars") or 0), str(x.get("title") or "").lower()))
     items = items[:OSS_WATCH_LIMIT]
     # 对比建议：本机锚定项目是"你现在用的方向代表"，同榜里星标 / 被收藏明显更高的同类，
     # 标成「同类更优」；阈值取锚定星标的 1.5 倍且至少高出 1000 星，避免小差距也喊更优。
@@ -14622,8 +14822,14 @@ def _oss_watch_refresh():
 
 
 def _kick_oss_watch(force=False):
-    """后台补一轮关注榜：过期 / 清单为空占位时敲门，本轮先回旧榜。"""
-    keywords, repos, _ = _oss_watch_config()
+    """后台补一轮关注榜：过期 / 清单为空占位时敲门，本轮先回旧榜。
+
+    【2026-12-03 每次启动自动检测已装软件】_oss_watch_config 本来就是每次敲门
+    都现扫注册表（纯本地、零网络、毫秒级），这里把扫描结果和缓存榜记的
+    matched 对一遍：本机软件有增删（新装 / 卸载 / 换软件）→ 当场 force 重抓，
+    不等 6 小时 TTL —— 用户重启程序就能看到新软件进榜。
+    """
+    keywords, repos, cur_matched = _oss_watch_config()
     if not keywords and not repos:
         return False
     now = time.time()
@@ -14631,6 +14837,11 @@ def _kick_oss_watch(force=False):
         if _OSS_WATCH_BUSY[0]:
             return False
         _short = len(_OSS_WATCH["items"]) < 1
+        if (not force
+                and list(cur_matched or []) != list(_OSS_WATCH.get("matched") or [])):
+            force = True
+            print("[ok] 本机推荐榜: 检测到已装软件变化（现扫 %d 项）→ 立即重扫"
+                  % len(cur_matched or []))
         if not force and not _short and (now - _OSS_WATCH["ts"] < OSS_WATCH_TTL
                                          or now < _OSS_WATCH["next_try"]):
             return False
@@ -14674,15 +14885,32 @@ def _oss_speed_rebuild(channel, items):
         _OSS_SPEED["old_rows"] = measured
         rows = _oss_speed_merge(measured, keep_rows=_OSS_SPEED["items"],
                                 limit=OSS_SPEED_LIMIT + 10)
-        # 基准只在「首轮建立」「本批确实观测到涨星」「窗口满 24 小时」时推进。
+        # 【2026-12-03】按仓库维护长期快照：本批里每个仓库都记下自己的当前星标+时刻，
+        # 下次轮到这一页时按 title 和自己的历史做差。过期快照（超过 MAX_AGE 没出现）
+        # 直接丢弃，不拿几天前的旧值冒充本轮净增。旧整批 stars/ts 字段一并保留兼容。
+        snaps = dict(prev.get("snaps") or {})
+        for x in (items or []):
+            if isinstance(x, dict) and x.get("title"):
+                snaps[x["title"]] = {"stars": int(x.get("stars") or 0), "ts": now}
+        cutoff = now - OSS_SPEED_SNAP_MAX_AGE
+        snaps = {k: v for k, v in snaps.items()
+                 if isinstance(v, dict) and float(v.get("ts") or 0) >= cutoff}
         gained = any(x.get("has_speed") and int(x.get("delta") or 0) > 0
                      for x in measured)
+        # 整批基准字段（旧口径）：首轮 / 涨星 / 满 24h 才推进；snaps 则每批都更新本批仓库
+        # （各仓库自己的基准只在它出现时被刷新，这正是翻页场景需要的）。
         if not pts or not (prev.get("stars") or {}) or gained \
                 or (now - pts) >= OSS_SPEED_BASE_MAX_AGE:
             _OSS_SPEED_PREV["old"] = {
                 "ts": now,
                 "stars": {x.get("title"): int(x.get("stars") or 0)
-                          for x in (items or []) if x.get("title")}}
+                          for x in (items or []) if x.get("title")},
+                "snaps": snaps}
+        else:
+            _OSS_SPEED_PREV["old"] = {
+                "ts": pts,
+                "stars": prev.get("stars") or {},
+                "snaps": snaps}
         if rows:
             _OSS_SPEED["items"] = rows
             _OSS_SPEED["ts"] = now
@@ -14714,11 +14942,16 @@ def _oss_speed_seed(old_items, old_ts=0.0):
     with _OSS_SPEED_LOCK:
         kept = list(_OSS_SPEED["items"])
         prev = _OSS_SPEED_PREV.get("old") or {}
-        if not (prev.get("stars") or {}):
+        # 【2026-12-03】按仓库快照：基准为空时用老仓池缓存时刻给每个仓库建初始快照
+        # （不伪造 now，下一次换批就能算真值）；已有 snaps 则原样读取。
+        if not (prev.get("snaps") or {}) and not (prev.get("stars") or {}):
+            _base_ts = float(old_ts or 0) or now
             _OSS_SPEED_PREV["old"] = {
-                "ts": float(old_ts or 0) or now,
+                "ts": _base_ts,
                 "stars": {x.get("title"): int(x.get("stars") or 0)
-                          for x in (old_items or []) if x.get("title")}}
+                          for x in (old_items or []) if x.get("title")},
+                "snaps": {x["title"]: {"stars": int(x.get("stars") or 0), "ts": _base_ts}
+                          for x in (old_items or []) if isinstance(x, dict) and x.get("title")}}
         _OSS_SPEED["old_rows"] = _oss_speed_measure(
             old_items, _OSS_SPEED_PREV["old"], now, OSS_WINDOW_DAYS)
         rows = _oss_speed_merge(_OSS_SPEED["old_rows"], keep_rows=kept,

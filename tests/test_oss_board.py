@@ -21,6 +21,8 @@ import json
 import html
 import hashlib
 import ipaddress
+import shutil
+import tempfile
 import urllib.parse
 from datetime import datetime, timedelta, timezone
 
@@ -33,7 +35,7 @@ WANT_FUNCS = {"_clean", "_oss_window_date", "_oss_search_url", "_oss_created_ts"
               "_oss_link", "_oss_desc", "_oss_items_from_payload", "_oss_topic_of",
               # 【2026-11-12】周榜：只做定义与接线断言，不在这里调用（它们要碰网络 / 气泡）
               "_oss_week_load_disk", "_oss_week_announce", "_oss_week_refresh",
-              "_kick_oss_week",
+              "_kick_oss_week", "_kick_oss_watch",
               # 【2026-11-12 三修】涨速榜：三个纯函数直接跑口径，其余只做接线断言
               "_oss_speed_fallback", "_oss_speed_measure", "_oss_speed_merge",
               "_oss_speed_load_disk", "_oss_speed_save_disk",
@@ -57,11 +59,15 @@ WANT_FUNCS = {"_clean", "_oss_window_date", "_oss_search_url", "_oss_created_ts"
               # 【2026-11-25】自定义关注榜：配置读取 / 纯映射 / 快照（网络部分只做接线断言）
               "_oss_watch_config", "_oss_watch_snapshot", "_oss_watch_pick",
               "_oss_installed_map", "_oss_installed_programs",
+              "_oss_watch_load_disk", "_oss_watch_save_disk",
               "_oss_watch_topics", "_oss_watch_topic_search", "_oss_better_peer",
+              "_oss_watch_relevant",
               "_github_token", "_github_headers",
               # 【2026-11-28 四榜分工】速榜自己的老仓池 + 出口跨榜去重
               "_oss_old_refresh", "_oss_old_load_disk", "_oss_old_save_disk",
-              "_oss_old_snapshot", "_kick_oss_old", "_oss_dedupe"}
+              "_oss_old_snapshot", "_kick_oss_old", "_oss_dedupe",
+              # 【2026-12-03 速榜实时化】REST /repos 实时星标（绕开搜索索引 1~3h 延迟）
+              "_oss_rt_apply", "_oss_rt_fetch_one"}
 WANT_CONSTS = {"OSS_ENABLED", "OSS_CLS", "OSS_SOURCE_ID", "OSS_SOURCE_LABEL",
                "OSS_WINDOW_DAYS", "OSS_LIMIT", "OSS_POOL_EXTRA", "OSS_TTL", "OSS_FAIL_TTL",
                "OSS_SEARCH_URL", "OSS_IMAGE_BASE", "OSS_AVATAR_HOST", "OSS_NAME_RX", "_OSS_BLOCK_RX",
@@ -70,14 +76,16 @@ WANT_CONSTS = {"OSS_ENABLED", "OSS_CLS", "OSS_SOURCE_ID", "OSS_SOURCE_LABEL",
                "OSS_WEEK_DAYS", "OSS_WEEK_LIMIT", "OSS_WEEK_TTL",
                "OSS_WEEK_MIN_VELOCITY", "OSS_WEEK_SHOWN_TTL", "OSS_SPEED_LIMIT",
                "OSS_SPEED_MIN_HOURS", "OSS_SPEED_SEED_TTL", "OSS_SPEED_BASE_MAX_AGE",
+               "OSS_SPEED_SNAP_MAX_AGE",
                "OSS_TOAST_MS", "BALLOON_PER_ITEM_MS",
                "OSS_BOOM_TOAST_GAP", "OSS_BOOM_TOAST_PICK", "APP_URL",
                "_GH_BADGE_PNG_B64", "SOURCES",
                "OSS_WATCH_TTL", "OSS_WATCH_LIMIT", "OSS_WATCH_PER_QUERY",
                "OSS_WATCH_TOPIC_TAGS", "OSS_WATCH_TOPIC_PER_TAG",
-               "_OSS_INSTALLED_MAP", "_OSS_FALLBACK_MAP",
+               "_OSS_INSTALLED_MAP", "_OSS_FALLBACK_MAP", "_OSS_WATCH_VER",
                "OSS_MONTH_MIN_AGE", "OSS_MONTH_MIN_STARS", "OSS_WEEK_MIN_STARS",
-               "OSS_OLD_MIN_STARS", "OSS_OLD_PUSH_DAYS", "OSS_OLD_TTL"}
+               "OSS_OLD_MIN_STARS", "OSS_OLD_PUSH_DAYS", "OSS_OLD_TTL",
+               "OSS_RT_MAX"}
 
 CST = timezone(timedelta(hours=8))
 # 全程钉死这一天：跨天跑测试不许变绿变红（口径断言要的是"30 天前那个日期"，不是"今天"）
@@ -108,7 +116,8 @@ def load():
     ns = {"re": re, "html": html, "hashlib": hashlib, "ipaddress": ipaddress,
           "urllib": urllib, "urllib.parse": urllib.parse,
           "datetime": datetime, "timedelta": timedelta, "timezone": timezone, "CST": CST,
-          "os": os, "json": json, "time": __import__("time")}
+          "os": os, "json": json, "time": __import__("time"),
+          "tempfile": tempfile, "shutil": shutil}
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and node.name in WANT_FUNCS and not node.decorator_list:
             exec(compile(ast.Module(body=[node], type_ignores=[]), SERVER, "exec"), ns)
@@ -660,6 +669,24 @@ def main():
     check_true("applyOss 读 speed_items", "meta.speed_items" in idx)
     check_true("冷启动有补齐函数（不让速榜退化成空榜）",
                len(fnodes(tree, "_oss_speed_seed")) == 1)
+    # 【2026-12-03 修速榜恒空】老仓池每轮换页，基准必须按仓库各自做差，不能整批覆盖。
+    check("按仓库长期快照最长保留 3 天", ns["OSS_SPEED_SNAP_MAX_AGE"], 3 * 24 * 3600)
+    _snap_prev = {"ts": _now - 3 * 3600, "stars": {},
+                  "snaps": {"old/a": {"stars": 4400, "ts": _now - 3 * 3600},
+                            "old/b": {"stars": 3000, "ts": _now - 3 * 3600}}}
+    _snap_items = [
+        {"title": "old/a", "stars": 5000, "published": _now - 400 * 86400,
+         "desc": "GitHub 近 30 天新建｜原文 A"},
+        {"title": "old/b", "stars": 3000, "published": _now - 500 * 86400,
+         "desc": "GitHub 近 30 天新建｜原文 B"},
+    ]
+    _snap_rows = ns["_oss_speed_measure"](_snap_items, _snap_prev, _now, 30)
+    check("翻页后按仓库自己的快照做差（not 整批）", [x["delta"] for x in _snap_rows], [600, 0])
+    check("快照基准用该仓库自己的时刻算间隔", [x["speed_hours"] for x in _snap_rows], [3.0, 3.0])
+    check("有真值的仓库才进速榜（零净增不凑数）",
+          [x["title"] for x in ns["_oss_speed_merge"](_snap_rows)], ["old/a"])
+    check_true("换页场景仍有 has_speed 真值（修速榜长期空白）",
+               any(x.get("has_speed") and int(x.get("delta") or 0) > 0 for x in _snap_rows))
     # 2026-11-12 四修：官方 Octocat 徽章 / 开源气泡 12 秒 / 旧缓存兼容
     check("开源榜气泡单独停 12 秒", ns["OSS_TOAST_MS"], 12000)
     check("普通新闻轮播仍是 5.6 秒", ns["BALLOON_PER_ITEM_MS"], 5600)
@@ -1047,10 +1074,61 @@ def main():
                any("media player" in k for k in _mk) and "mpv-player/mpv" in _mr)
     check_true("Firefox / LibreOffice 各带自己方向",
                any("web browser" in k for k in _mk) and any("office suite" in k for k in _mk))
-    check_true("商业软件与运行库不进命中清单",
-               not any("微信" in m or ".NET" in m for m in _mm))
+    check_true("运行库不进命中清单（微信 2026-12-03 起按即时通讯方向收录）",
+               not any(".NET" in m for m in _mm))
     check("命中名带回本机软件（用于页面说明）", _mm,
-          ["Yaoplayer 1.0.9-2 (公开版)", "Mozilla Firefox (x64 zh-CN)", "LibreOffice 26.8.2.2"])
+          ["Yaoplayer 1.0.9-2 (公开版)", "Mozilla Firefox (x64 zh-CN)",
+           "LibreOffice 26.8.2.2", "微信"])
+    # 【2026-12-03】换了浏览器/办公软件后本机榜要跟得上：主表+兜底表都扫，不再短路。
+    _switched = [
+        ("Microsoft Edge", "Microsoft Corporation"),
+        ("MR Office 0.1.10", "MR Office"),
+        ("微信", "腾讯科技(深圳)有限公司"),
+        ("Mozilla Firefox (x64 zh-CN)", "Mozilla"),   # 旧软件还残留
+    ]
+    _skw, _srep, _smat = ns["_oss_installed_map"](_switched)
+    check_true("换 Edge 后带出浏览器方向",
+               any("web browser" in k for k in _skw))
+    check_true("换 MR Office 后带出办公套件方向",
+               any("office suite" in k for k in _skw))
+    check_true("微信带出即时通讯方向",
+               any("instant messenger" in k or "chat" in k for k in _skw))
+    check_true("旧软件残留 + 新软件都进命中清单（不短路）",
+               "Microsoft Edge" in _smat and "Mozilla Firefox (x64 zh-CN)" in _smat)
+    # 【2026-12-03】Brave 注册表显示名只有「Brave」二字，不含 browser 字样，必须单列关键词。
+    _brave_kw, _brave_rep, _brave_mat = ns["_oss_installed_map"]([("Brave", "Brave Software Inc")])
+    check_true("Brave 命中浏览器方向并锚定官方主仓",
+               any("web browser" in k for k in _brave_kw)
+               and "brave/brave-browser" in _brave_rep and "Brave" in _brave_mat)
+    # 【2026-12-03】MR Office（MR Note）锚定它自己的仓 XinaTian/MROffice：
+    # 安装目录 app-update.yml 更新源实测指向该仓，不能只推通用办公三仓让用户找不到本尊。
+    _mro_kw, _mro_rep, _mro_mat = ns["_oss_installed_map"]([("MR Office 0.1.10", "MR Note")])
+    check_true("MR Office 锚定本尊仓 XinaTian/MROffice",
+               "XinaTian/MROffice" in _mro_rep and "MR Office 0.1.10" in _mro_mat,
+               "repos=%r" % _mro_rep)
+    check_true("MR Office 命中名只记一次（专属行在前，通用办公行去重）",
+               _mro_mat.count("MR Office 0.1.10") == 1)
+    check_true("MR Office 同时带出通用办公仓（本尊在前）",
+               _mro_rep.index("XinaTian/MROffice") < _mro_rep.index("LibreOffice/core")
+               and "collaboraonline/online" in _mro_rep)
+    # 相关性过滤：搜索召回的无关高星项目挡掉，真同类留下。
+    _rel = ns["_oss_watch_relevant"]
+    check_true("浏览器方向：Firefox 仓库相关、编程书无关",
+               _rel({"title": "mozilla/firefox", "desc_en": "web browser", "topics": []},
+                    ["open source web browser"])
+               and not _rel({"title": "EbookFoundation/free-programming-books",
+                             "desc_en": "freely available programming books", "topics": []},
+                            ["open source web browser"]))
+    check_true("办公方向：LibreOffice 相关、transformers 无关",
+               _rel({"title": "LibreOffice/core", "desc_en": "office suite", "topics": []},
+                    ["open source office suite"])
+               and not _rel({"title": "huggingface/transformers",
+                             "desc_en": "machine learning framework", "topics": []},
+                            ["open source office suite"]))
+    check_true("激活脚本一律无关",
+               not _rel({"title": "massgravel/Microsoft-Activation-Scripts",
+                         "desc_en": "Windows and Office activator", "topics": []},
+                        ["open source office suite"]))
     # 空清单 → 空方向、不抛异常。
     check("空软件清单 → 空方向", ns["_oss_installed_map"]([]), ([], [], []))
     # 主表一条开源软件都没命中时，退一步按在用软件类别找同类开源替代品。
@@ -1100,9 +1178,11 @@ def main():
                translate=None, keep_pinned=True)
     check_true("低星锚定保底进榜、不被高星普通条目挤出",
                any(x["title"] == "pin/small" for x in _keep) and len(_keep) == 20)
-    # 保底只保证入选，不占前排：整榜按累计星标降序，低星锚定排在高星普通条目之后。
-    _stars = [x["stars"] for x in _keep]
-    check("整榜按星标降序（锚定不固定前排）", _stars, sorted(_stars, reverse=True))
+    # 【2026-12-03 改】锚定优先在 _oss_watch_refresh 里做（mk 只负责准入和保底入选）。
+    _wrf = "".join(ast.unparse(n) for n in fnodes(tree, "_oss_watch_refresh"))
+    check_true("锚定仓排在前、普通搜索条目排在后（锚定优先）",
+               "not x.get('pinned')" in _wrf and "_oss_watch_relevant" in _wrf)
+    check_true("超过条数上限时按锚定优先截断", "items[:OSS_WATCH_LIMIT]" in _wrf)
     # 同类更优阈值：基准 10000 星，达到 1.5 倍且高 1000 星才标更优；小差距不算。
     _bp = ns["_oss_better_peer"]
     check("同类更优：1.5 倍且 +1000 星才达标", _bp(10000, 16000), True)
@@ -1162,6 +1242,150 @@ def main():
     check("关注档气泡文案标注「关注 · 按累计星标排」、右下角不画涨速",
           _entry_w[6], "")
     check("关注档气泡来源标注关注", _entry_w[5], "关注 · 按累计星标排")
+
+    print("---- 8j 速榜实时星标：REST /repos 绕开搜索索引延迟（2026-12-03）")
+    check_true("老仓池换批先做实时星标核对，再交给速榜",
+               calls_inside(tree, "_oss_old_refresh", "_oss_rt_apply")
+               and calls_inside(tree, "_oss_old_refresh", "_oss_speed_rebuild"))
+    check_true("核对单仓走 api.github.com/repos 条件请求，304 不计配额",
+               "api.github.com/repos/" in "".join(ast.unparse(n) for n in fnodes(tree, "_oss_rt_fetch_one"))
+               and "If-None-Match" in "".join(ast.unparse(n) for n in fnodes(tree, "_oss_rt_fetch_one")))
+    check_true("配额见底要提前收手（x-ratelimit-remaining / 403 / 429）",
+               "x-ratelimit-remaining" in "".join(ast.unparse(n) for n in fnodes(tree, "_oss_rt_fetch_one"))
+               and "(403, 429)" in "".join(ast.unparse(n) for n in fnodes(tree, "_oss_rt_fetch_one")))
+    check_true("ETag 缓存随老仓池缓存落盘 / 读回",
+               "blob['rt']" in "".join(ast.unparse(n) for n in fnodes(tree, "_oss_old_save_disk"))
+               and "get('rt')" in "".join(ast.unparse(n) for n in fnodes(tree, "_oss_old_load_disk")))
+    import threading as _threading
+    ns["_OSS_RT"] = {}
+    ns["_OSS_RT_LOCK"] = _threading.Lock()
+    _items = [{"title": "old/a", "stars": 100},
+              {"title": "old/b", "stars": 200},
+              {"title": "not a repo", "stars": 5}]
+
+    def _f200(name, etag=""):
+        if name == "old/a":
+            return 150, '"w/1"', False
+        if name == "old/b":
+            return None, '"w/2"', False        # 304：星标没变
+        return None, None, False
+    ns["_OSS_RT"]["old/b"] = {"stars": 260, "etag": '"w/2"', "ts": 0}
+    _done = ns["_oss_rt_apply"](_items, fetch=_f200)
+    check("200 新值覆盖条目星标", _items[0]["stars"], 150)
+    check("304 用缓存星标覆盖（缓存比滞后的搜索值新）", _items[1]["stars"], 260)
+    check("非 owner/repo 的条目不动", _items[2]["stars"], 5)
+    check("返回核对成功仓数", _done, 2)
+    check("缓存记下 ETag", ns["_OSS_RT"]["old/a"]["etag"], '"w/1"')
+    check("304 不覆盖缓存 ETag", ns["_OSS_RT"]["old/b"]["etag"], '"w/2"')
+    # 304 但没有可用缓存：条目保持搜索值，不拿 0 去覆盖
+    ns["_OSS_RT"] = {}
+    _i304 = [{"title": "x/y", "stars": 77}]
+    _done304 = ns["_oss_rt_apply"](_i304, fetch=lambda n, e="": (None, '"q"', False))
+    check("304 无缓存时条目星标不动", _i304[0]["stars"], 77)
+    check("304 无缓存不计入成功", _done304, 0)
+    # 配额见底立刻收手
+    ns["_OSS_RT"] = {}
+    _calls = {"n": 0}
+
+    def _flow(name, etag=""):
+        _calls["n"] += 1
+        return None, None, True
+    _items5 = [{"title": "r/%d" % i, "stars": 1} for i in range(5)]
+    _doneflow = ns["_oss_rt_apply"](_items5, fetch=_flow)
+    check("配额见底第一个仓就收手", (_calls["n"], _doneflow), (1, 0))
+    # 单轮上限截断
+    ns["_OSS_RT"] = {}
+    _calls2 = {"n": 0}
+
+    def _fok(name, etag=""):
+        _calls2["n"] += 1
+        return 10, '"e"', False
+    _items70 = [{"title": "q/%d" % i, "stars": 1} for i in range(70)]
+    ns["_oss_rt_apply"](_items70, fetch=_fok)
+    check("单轮最多核对 OSS_RT_MAX 仓", _calls2["n"], ns["OSS_RT_MAX"])
+
+    print("---- 8k 关注榜启动自动检测：已装软件变了立即重扫（2026-12-03）")
+    _kick = "".join(ast.unparse(n) for n in fnodes(tree, "_kick_oss_watch"))
+    check_true("敲门时带最新注册表扫描（_oss_watch_config 每次都调）",
+               calls_inside(tree, "_kick_oss_watch", "_oss_watch_config")
+               and "cur_matched" in _kick and "!=" in _kick)
+    _orig_threading = ns.get("threading")
+
+    class _SyncThread:
+        def __init__(self, target=None, daemon=False, **kw):
+            self._t = target
+
+        def start(self):
+            self._t()
+    ns["threading"] = type("_M", (), {"Thread": _SyncThread})()
+    import threading as _threading
+    import time as _time
+    ns["_OSS_WATCH_LOCK"] = _threading.Lock()
+    ns["_OSS_WATCH_BUSY"] = [False]
+    _refresh_calls = {"n": 0}
+
+    def _fake_refresh():
+        _refresh_calls["n"] += 1
+    ns["_oss_watch_refresh"] = _fake_refresh
+    _fresh_ts = _time.time()
+    # 场景 1：缓存很新鲜（TTL 没到）但本机软件变了 → 必须 force 重抓
+    ns["_OSS_WATCH"] = {"ts": _fresh_ts, "items": [{"title": "w/1"}],
+                        "note": "本机缓存", "next_try": 0.0, "matched": ["旧软件"]}
+    ns["_oss_watch_config"] = lambda: (["kw"], ["anchored/repo"], ["旧软件", "LibreOffice 26.8.2.2"])
+    _refresh_calls["n"] = 0
+    _r1 = ns["_kick_oss_watch"]()
+    check("软件变了即使 TTL 没到也立即重抓", (_r1, _refresh_calls["n"]), (True, 1))
+    # 场景 2：软件没变 + 缓存新鲜 → 不重抓（省配额）
+    ns["_OSS_WATCH_BUSY"] = [False]
+    ns["_OSS_WATCH"]["matched"] = ["旧软件", "LibreOffice 26.8.2.2"]
+    _refresh_calls["n"] = 0
+    _r2 = ns["_kick_oss_watch"]()
+    check("软件没变且缓存新鲜就不重抓", (_r2, _refresh_calls["n"]), (False, 0))
+    # 场景 3：软件没变但显式 force → 照样重抓
+    ns["_OSS_WATCH_BUSY"] = [False]
+    _refresh_calls["n"] = 0
+    _r3 = ns["_kick_oss_watch"](force=True)
+    check("显式 force 照样重抓", (_r3, _refresh_calls["n"]), (True, 1))
+    # 场景 4：上一轮还在跑（BUSY）→ 不并发重抓
+    ns["_OSS_WATCH_BUSY"] = [True]
+    _refresh_calls["n"] = 0
+    _r4 = ns["_kick_oss_watch"]()
+    check("上一轮没跑完不并发敲门", (_r4, _refresh_calls["n"]), (False, 0))
+    # 场景 5：卸载软件（现扫 matched 变少）同样触发
+    ns["_OSS_WATCH_BUSY"] = [False]
+    ns["_oss_watch_config"] = lambda: (["kw"], ["anchored/repo"], ["旧软件"])
+    _refresh_calls["n"] = 0
+    _r5 = ns["_kick_oss_watch"]()
+    check("卸载软件同样立即重抓", (_r5, _refresh_calls["n"]), (True, 1))
+    if _orig_threading is not None:
+        ns["threading"] = _orig_threading
+
+    print("---- 8l 本机榜缓存版本号：映射表变了旧缓存立即作废（2026-12-03）")
+    _tmpdir = tempfile.mkdtemp(prefix="hn_watch_cache_")
+    ns["_OSS_WATCH_CACHE_FILE"] = os.path.join(_tmpdir, "oss_watch_cache.json")
+    ns["_OSS_WATCH_LOCK"] = _threading.Lock()
+    _ver = ns["_OSS_WATCH_VER"]
+    # 场景 1：save_disk 写盘带 ver
+    ns["_OSS_WATCH"] = {"ts": 1234.5, "items": [{"title": "XinaTian/MROffice", "stars": 1}],
+                        "note": "x", "next_try": 0.0, "matched": ["MR Office 0.1.10"]}
+    ns["_oss_watch_save_disk"]()
+    _blob = json.load(open(ns["_OSS_WATCH_CACHE_FILE"], encoding="utf-8"))
+    check("save_disk 写盘带当前版本号", _blob.get("ver"), _ver)
+    check("save_disk 保留条目与命中名",
+          (_blob.get("items") or [{}])[0].get("title"), "XinaTian/MROffice")
+    # 场景 2：版本一致 → 正常载入
+    ns["_OSS_WATCH"] = {"ts": 0.0, "items": [], "note": "", "next_try": 0.0, "matched": []}
+    _n1 = ns["_oss_watch_load_disk"]()
+    check("版本一致正常载入", (_n1, ns["_OSS_WATCH"]["items"][0]["title"]),
+          (1, "XinaTian/MROffice"))
+    # 场景 3：版本不符 → 作废返回 0、不污染内存
+    _blob["ver"] = _ver + 1
+    json.dump(_blob, open(ns["_OSS_WATCH_CACHE_FILE"], "w", encoding="utf-8"))
+    ns["_OSS_WATCH"] = {"ts": 0.0, "items": [], "note": "", "next_try": 0.0, "matched": []}
+    _n2 = ns["_oss_watch_load_disk"]()
+    check("版本不符作废重建（返回 0、内存不进旧条目）",
+          (_n2, ns["_OSS_WATCH"]["items"]), (0, []))
+    shutil.rmtree(_tmpdir, ignore_errors=True)
 
     print("---- 9) 对外文案红线词（新增这一节的代码与注释一起扫）")
     sec = src[src.index("# ============ 开源热榜"):src.index('@app.get("/api/version")')]
