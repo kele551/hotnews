@@ -33,12 +33,18 @@ APP_NAME = "hotnews"
 PUBKEY_HEX = "f6931bd24749559c36fc14aa8fcdedd638502fec39bb010ef505a120f9a2dfbd"
 RAW_BASE = "https://raw.githubusercontent.com/kele551/hotnews/main/patches"
 PAGES_BASE = "https://kele551.github.io/hotnews/patches"
-JSD_BASE = "https://cdn.jsdelivr.net/gh/kele551/hotnews@main/patches"
+# 2026-12-17 修：原来写的是 "@main"，而 jsDelivr 只认「库/路径」或「@<tag>」，@分支名一律不认；
+# 本机 12-15~12-17 实测该地址持续 [WinError 10061] 拒绝连接，这条备用通道等于从来没有。
+JSD_BASE = "https://cdn.jsdelivr.net/gh/kele551/hotnews/patches"
+# raw 整段不可用时的独立兜底：前缀代理直取 raw（与 LIVE直播源补丁通道同一口径，清单与 .sig 实测都通）。
+PROXY_BASES = ("https://gh-proxy.com/" + RAW_BASE, "https://ghfast.top/" + RAW_BASE)
 MAX_ZIP_BYTES = 20 * 1024 * 1024
 STATE = ".hotpatch"
 CHECK_INTERVAL_S = 6 * 3600
 FIRST_CHECK_DELAY_S = 20
 _HEALTH_TIMEOUT_S = 40
+# 一轮补丁检查的总预算：串着试 5 条源时，不能每条都白等到超时（否则一条断网能卡两分钟）。
+_BASES_BUDGET_S = 45
 
 
 def _app_dir() -> Path:
@@ -86,7 +92,10 @@ def _sha256(p: Path) -> str:
 
 def _bases() -> list[str]:
     env = (os.environ.get("HOTNEWS_PATCH_BASE") or "").strip().rstrip("/")
-    return [env] if env else [RAW_BASE, PAGES_BASE, JSD_BASE]
+    if env:
+        return [env]
+    # raw 优先，两个前缀代理紧跟其后（raw 在国内会整段不可用），Pages 与 jsDelivr 最后兜底。
+    return [RAW_BASE, PROXY_BASES[0], PROXY_BASES[1], PAGES_BASE, JSD_BASE]
 
 
 def installed_seq() -> int:
@@ -234,7 +243,11 @@ def _verify(manifest_raw: bytes, sig_hex: str) -> bool:
 def check_once() -> str:
     from_version = installed_seq()
     last = "没有可用的补丁源"
+    t0 = time.time()
     for base in _bases():
+        if time.time() - t0 > _BASES_BUDGET_S:
+            last = f"多源都没通（已用满 {_BASES_BUDGET_S} 秒总预算）"
+            break
         try:
             mraw = _http_get(f"{base}/patch.json", 256 * 1024)
             sig = _http_get(f"{base}/patch.sig", 4 * 1024).decode("ascii", "ignore")
