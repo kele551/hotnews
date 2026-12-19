@@ -135,6 +135,7 @@
 /* ===WX-CSS-END=== */
 
 
+
   /* ===== 句子式设置行（整行可点） ===== */
   .set{display:flex;align-items:flex-start;gap:12px;padding:10px 0;border-top:1px solid var(--line);
     width:100%;text-align:left;cursor:pointer;border-radius:0;color:inherit}
@@ -459,6 +460,7 @@
   <span id="wxCity"></span>
 </div>
 <!-- ===WX-DOM-END=== -->
+
 
     <div class="seg" id="regionSeg">
       <button type="button" data-r="cn" class="on">国内</button>
@@ -1990,7 +1992,7 @@ var WX_ICONS={
    定位或取数失败就整条隐藏，不占位、不动页面其它功能。图标：Meteocons（MIT）。 */
 (function(){
   var CARD=document.getElementById('wxCard')||document.getElementById('wx'); if(!CARD) return;
-  var K_PIN='bw.wx.pin.v2', K_LOC='bw.wx.loc.v2', K_DATA='bw.wx.data.v2';
+  var K_PIN='bw.wx.pin.v3', K_LOC='bw.wx.loc.v3', K_DATA='bw.wx.data.v3';
   var TTL_LOC=6*3600*1000, TTL_DATA=30*60*1000;
   var COND={0:'晴',1:'晴间多云',2:'多云',3:'阴',45:'雾',48:'雾凇',51:'毛毛雨',53:'毛毛雨',55:'毛毛雨',
             56:'冻雨',57:'冻雨',61:'小雨',63:'中雨',65:'大雨',66:'冻雨',67:'冻雨',71:'小雪',73:'中雪',
@@ -2069,6 +2071,7 @@ var WX_ICONS={
       var cc=(j.cc||'').toUpperCase(), basis='网络位置'+(cc?(' · '+cc):'');
       var mk=function(city,lat,lon){ return {city:city||j.city||'',lat:lat,lon:lon,src:'net',basis:basis}; };
       var done=function(loc){ ls(K_LOC,{t:Date.now(),src:'net',city:loc.city,lat:loc.lat,lon:loc.lon,basis:basis}); return loc; };
+      if(j.precise&&j.lat!=null) return done(mk(j.city,j.lat,j.lon)); /* 服务端已按中文市名校正过坐标，直接采信 */
       if(j.city){
         /* 服务端给的中文市名比 IP 粗略坐标准（IP 常落到省会），按市名再反查一次坐标 */
         var u='https://nominatim.openstreetmap.org/search?format=json&limit=1&accept-language=zh&q='+encodeURIComponent(j.city);
@@ -2148,7 +2151,7 @@ var WX_ICONS={
     }
     setTxt('wxWhen','更新 '+hhmm(o.t));
     var basisTip=loc.src==='pin'?'依据：手动固定的城市'
-      :(loc.src==='net'?'依据：本机服务端直连查到的真实网络位置（开代理也不会跟着跑）'
+      :(loc.src==='net'?'依据：本机服务端直连查到的真实网络位置，按城市校正过（开代理也不会跟着跑）'
       :'依据：按出口 IP 判定，开代理时会跟着代理地区走');
     var tip=[(loc.city||'')+'（'+loc.basis+'）', basisTip,
              '现在 '+Math.round(c.t)+'°，体感 '+Math.round(c.feel)+'°，'+condName(c.code)+

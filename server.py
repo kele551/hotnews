@@ -15215,37 +15215,87 @@ def api_report_test():
 _GEO_CACHE = {"t": 0.0, "v": {}}
 
 
+def _geo_txt(url, timeout=5, encoding="utf-8"):
+    """直连取文本：_CLIENT 建的时候 trust_env=False，不跟系统代理走。"""
+    r = _CLIENT.get(url, timeout=timeout)
+    return r.content.decode(encoding, "replace")
+
+
+def _geo_city_name():
+    """中文城市名：ipip（偶尔超时）→ pconline（GBK，快且稳）。"""
+    try:
+        txt = _geo_txt("https://myip.ipip.net", 4)
+        if "来自于" in txt:
+            seg = txt.split("来自于", 1)[1].lstrip("：: ").split()
+            if len(seg) >= 3:
+                return seg[2]
+    except Exception:
+        pass
+    try:
+        j = json.loads(_geo_txt("https://whois.pconline.com.cn/ipJson.jsp?json=true",
+                                6, "gbk").strip())
+        return (j.get("city") or "").strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _geo_city_coords(name):
+    """市名 → (lat, lon)：photon 免钥匙、直连可用、认中文；只接受中国的命中。"""
+    if not name:
+        return None
+    try:
+        from urllib.parse import quote
+        u = "https://photon.komoot.io/api/?limit=3&q=" + quote(name)
+        j = json.loads(_geo_txt(u, 8))
+        for f in (j.get("features") or []):
+            p = f.get("properties") or {}
+            if (p.get("countrycode") or "").upper() != "CN":
+                continue
+            g = ((f.get("geometry") or {}).get("coordinates") or [])
+            if len(g) >= 2:
+                return float(g[1]), float(g[0])
+    except Exception:
+        pass
+    return None
+
+
 @app.get("/api/geo")
 def api_geo():
-    """回 {city, lat, lon, cc}：本机直连查到的真实网络位置；查不到回 {}，页面据此隐藏天气。"""
+    """回 {city, lat, lon, cc, precise}：本机直连查到的真实网络位置。
+
+    【2026-12-19 修「天气和本地差太多」】GeoIP 对电信 IPv6 常只到省会
+    （昆明 16.7°），用户其实在曲靖（9.6°）。改成「先取中文市名，
+    再按市名查经纬度」；查到了 precise=True，页面就别再拿市名去 Nominatim
+    反查（那条路直连超时），查不到才退回 IP 粗坐标。
+    """
     now = time.time()
     if _GEO_CACHE["v"] and now - _GEO_CACHE["t"] < 21600:
         return _GEO_CACHE["v"]
-    out = {}
-    for url in ("https://ipwho.is/", "https://ipapi.co/json/"):
+    city = _geo_city_name()
+    ip_ll, cc = None, ""
+    for url in ("https://ipwho.is/", "https://api.ip.sb/geoip"):
         try:
             j = _CLIENT.get(url, timeout=5).json()
             lat, lon = j.get("latitude"), j.get("longitude")
             if lat is None:
                 continue
-            out = {"city": "", "lat": lat, "lon": lon,
-                   "cc": (j.get("country_code") or "").upper()}
+            ip_ll = (float(lat), float(lon))
+            cc = (j.get("country_code") or "").upper()
+            if not city:
+                city = j.get("city") or ""
             break
         except Exception:
             continue
-    if out:
-        # ipip 直连能回中文「中国 云南 曲靖 电信」，比英文 city 名好用；偶尔超时，失败就留空走上层兜底
-        try:
-            txt = _CLIENT.get("https://myip.ipip.net", timeout=4).text
-            if "来自于" in txt:
-                seg = txt.split("来自于", 1)[1].lstrip("：: ").split()
-                if len(seg) >= 3:
-                    out["city"] = seg[2]
-                elif len(seg) >= 2:
-                    out["city"] = seg[-1]
-        except Exception:
-            pass
-        _GEO_CACHE.update({"t": now, "v": out})
+    ll = _geo_city_coords(city)
+    precise = ll is not None
+    if ll is None:
+        ll = ip_ll
+    if ll is None:
+        return {}
+    out = {"city": city, "lat": ll[0], "lon": ll[1], "cc": cc or "CN",
+           "precise": precise}
+    _GEO_CACHE.update({"t": now, "v": out})
     return out
 
 
