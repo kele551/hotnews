@@ -12494,7 +12494,7 @@ def _github_token():
         pass
     for path in (os.path.join(os.getenv("LOCALAPPDATA") or os.path.expanduser("~"),
                               "hotnews", "config.local.json"),
-                 "F:/Harness/secrets/git-credentials"):
+                 "F:/AgentWorkspace/secrets/git-credentials"):
         try:
             if not os.path.exists(path):
                 continue
@@ -15207,6 +15207,46 @@ def api_report_test():
                    version=VERSION, build_id=VERSION)
     st = _report.status()
     return JSONResponse({"ok": bool(st.get("ok")), "已开启": True, "状态": st})
+
+
+# ==== 天气定位（2026-12-19）：由服务端直连查「真实网络位置」，绕开系统代理 ====
+# 【为什么】页面里的 fetch 走浏览器代理，开代理时查到的是代理出口（东京），不是用户的所在地。
+# 这里的 _CLIENT 建的时候就 trust_env=False（直连），正好拿它问 IP 归属。
+_GEO_CACHE = {"t": 0.0, "v": {}}
+
+
+@app.get("/api/geo")
+def api_geo():
+    """回 {city, lat, lon, cc}：本机直连查到的真实网络位置；查不到回 {}，页面据此隐藏天气。"""
+    now = time.time()
+    if _GEO_CACHE["v"] and now - _GEO_CACHE["t"] < 21600:
+        return _GEO_CACHE["v"]
+    out = {}
+    for url in ("https://ipwho.is/", "https://ipapi.co/json/"):
+        try:
+            j = _CLIENT.get(url, timeout=5).json()
+            lat, lon = j.get("latitude"), j.get("longitude")
+            if lat is None:
+                continue
+            out = {"city": "", "lat": lat, "lon": lon,
+                   "cc": (j.get("country_code") or "").upper()}
+            break
+        except Exception:
+            continue
+    if out:
+        # ipip 直连能回中文「中国 云南 曲靖 电信」，比英文 city 名好用；偶尔超时，失败就留空走上层兜底
+        try:
+            txt = _CLIENT.get("https://myip.ipip.net", timeout=4).text
+            if "来自于" in txt:
+                seg = txt.split("来自于", 1)[1].lstrip("：: ").split()
+                if len(seg) >= 3:
+                    out["city"] = seg[2]
+                elif len(seg) >= 2:
+                    out["city"] = seg[-1]
+        except Exception:
+            pass
+        _GEO_CACHE.update({"t": now, "v": out})
+    return out
 
 
 @app.get("/api/version")
