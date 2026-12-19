@@ -1,0 +1,10 @@
+{
+  "app": "hotnews",
+  "created": "2026-12-19 16:11:42",
+  "files": {
+    "server.py": "23c64b6cee66a36037d50d79598b12c6c44c57d0a66f605f2cf45c2ea9e175d8",
+    "static/index.html": "a06a7d4bd24f2aaf5369ce8b9c3ca761ba884199536519eb7099cb9434f80c7b"
+  },
+  "min_launcher": "1.8.0",
+  "seq": 9
+}
