@@ -895,8 +895,39 @@ def main():
                                  ns["_oss_cn_intro"](x))
                    for x in (_half1, _half2, _half3)))
     check_true("剥英文产品名前缀只在整段开头做一次（不误删句内 iPad / NVN）",
-               "intro = intro[m.end():].strip()" in src
-               and "p = p[m.end():].strip()" not in src)
+               "p = p[m.end():].strip()" not in src
+               and "在 iPhone、iPad 和 Mac 上" in ns["_oss_cn_intro"](_half1))
+    # 【2026-12-22 十五修 · 用户「简介串味、断头」】四条真机样本钉死：
+    # ① 开头英文紧跟「的/是…」＝被修饰的名词本身，剥了就是半句话；
+    # ② 双语仓库只被译了半句，改用原文（原文本自带中文）；
+    # ③ 中文主句后面的 `· English tagline` 不再拖进简介；
+    # ④ 只说「开源软件仓库」的壳子句跳过，用后面真正讲用途的那句。
+    check_true("英文名词后接「的」不剥前缀（不剩「的开源 Go 替代方案…」）",
+               ns["_oss_cn_intro"](
+                   {"desc": "GitHub 开源周榜 · Go · 日均涨星 263｜"
+                            "OpenAI Skydive 的开源 Go 替代方案，约 30 MB，适用于 macOS 14+",
+                    "lang": "Go"}).startswith("OpenAI Skydive 的开源 Go 替代方案"))
+    _bil = {"desc": "GitHub 开源周榜 · Swift · 日均涨星 223｜"
+                    "【Mac解锁助手 / MacOverseas】（原名：Mac外区伴侣）原生",
+            "desc_en": "【Mac解锁助手 / MacOverseas】（原名：Mac外区伴侣）原生 macOS 跨区 Apple "
+                       "生态体检与解锁启动台 · Native macOS Apple Intelligence & ecosystem "
+                       "unlock launchpad（Liquid Glass · 简体中文 / 日本語 / English）",
+            "lang": "Swift"}
+    _bil_out = ns["_oss_cn_intro"](_bil)
+    check_true("译文只到半句时改用自带中文的原文，英文 tagline 不拖进简介",
+               "原生 macOS 跨区 Apple 生态体检与解锁启动台" in _bil_out
+               and "Native macOS" not in _bil_out)
+    _vac = {"desc": "GitHub 开源周榜 · Objective-C++ · 日均涨星 127｜"
+                    "Origami 开源软件仓库。Origami Studio 是 Meta 的 macOS 设计和原型制作工具，"
+                    "用于将界面想法转化为交互式体验。",
+            "lang": "Objective-C++"}
+    _vac_out = ns["_oss_cn_intro"](_vac)
+    check_true("壳子句「开源软件仓库」跳过，用后面讲用途的那句",
+               _vac_out.startswith("Origami Studio 是 Meta")
+               and "开源软件仓库" not in _vac_out)
+    check("整条只有壳子句时判为无可用中文内容（挡在榜外）",
+          ns["_oss_cn_usable"]({"desc": "GitHub 开源周榜 · Go｜Origami 开源软件仓库。",
+                                "lang": "Go"}), False)
     check_true("括号是整段删除、不是 split(...)[0] 砍掉后文",
                're.sub(r"[（(][^）)]*[）)]", " ", intro)' in src
                and 're.split(r"[（(]", intro, 1)' not in src)

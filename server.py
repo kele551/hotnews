@@ -13378,6 +13378,11 @@ def _oss_cn_intro(it, limit=30):
       · 超预算时句内逐段累加，只在「汉字 ≥6、末尾不悬空虚词」的完整边界收口，
         单个短片段（如「在 iPhone」）绝不单独当正文；
       · 宁可输出略长于预算的完整分句，也不硬截半句 —— 气泡正文两行会自动退字号。
+    【2026-12-22 十五修 · 用户「简介串味、断头」】四处口径收紧：① 开头那串英文紧跟
+    「的 / 是 / 在…」时不剥（「OpenAI Skydive 的开源 Go 替代方案」不再剩半句）；
+    ② 译文比原文短一截、而原文自己就带中文时改用原文（双语仓库只译半句的情形）；
+    ③ `·` 当段界，中文主句后面的英文 tagline 整段丢掉；④ 只写了「开源软件仓库」
+    这类壳子的句子跳过，必要时走兜底标签，绝不拿空话当简介。
     """
     desc = str((it or {}).get("desc") or "")
     intro = desc.split("｜", 1)[1].strip() if "｜" in desc else ""
@@ -13385,6 +13390,14 @@ def _oss_cn_intro(it, limit=30):
     fallback = ("%s 开源项目" % lang) if lang else "GitHub 开源项目"
     if not intro:
         return fallback
+    # 【2026-12-22 十五修 · 用户「简介串味、断头」】双语仓库的描述经常只被译到半句
+    # （实测 MacOverseas：译文停在「（原名：Mac外区伴侣）原生」，后半句 macOS 跨区
+    # 生态体检那句话整段丢了）。这种情况**原文自己就写着中文**，用原文比残译更全，
+    # 宁可长一点也绝不留断头 —— 只在「原文汉字够多、且明显比译文长」时才替换。
+    en_raw = str((it or {}).get("desc_en") or "").strip()
+    if en_raw and len(en_raw) >= max(40, int(len(intro) * 1.5)) \
+            and sum(1 for c in en_raw if "\u4e00" <= c <= "\u9fff") >= 8:
+        intro = en_raw
     # 【2026-11-25】「简介原文：」只是服务端贴英文站方说明时打的标记前缀，不是正文；
     # 剥掉后剩下的若是纯英文（翻译额度用尽、暂无中文译文），下面切段会整段丢、走兜底标签，
     # 绝不能把这个前缀词本身当成中文用途说明吐进气泡大字（实测大字显示成「简介原文」）。
@@ -13400,7 +13413,12 @@ def _oss_cn_intro(it, limit=30):
     # 上一版干跑就把「在 iPhone、iPad 和 Mac 上…」削成了「在 iPhone、和 Mac 上…」。
     m = re.match(r"^[A-Za-z][A-Za-z0-9 .+/\-—–]{3,}\s+(?=[\u4e00-\u9fff])", intro)
     if m:
-        intro = intro[m.end():].strip()
+        rest = intro[m.end():].strip()
+        # 【2026-12-22 十五修】紧跟「的 / 是 / 在 / 为…」说明这串英文是**被修饰的
+        # 名词本身**，不是可以扔掉的品牌前缀：实测「OpenAI Skydive 的开源 Go 替代
+        # 方案…」被剥成「的开源 Go 替代方案…」，一句话没了主语。这类一律保留原串。
+        if rest and rest[0] not in "的是在为与和及或之由把被将于":
+            intro = rest
 
     def _has_cn(x):
         return any("\u4e00" <= c <= "\u9fff" for c in x)
@@ -13410,7 +13428,9 @@ def _oss_cn_intro(it, limit=30):
 
     # ② 按标点切段：丢纯英文项目名/版本号段，剥「英文产品名 + 空格 + 中文」前缀，
     #    其余全部拼回完整文本（并列结构里的顿号段不再被单独拎出来当正文）。
-    raw = [p.strip() for p in re.split(r"(?<=[，、：:；。！？])", intro) if p.strip()]
+    #    【2026-12-22 十五修】`·` 也算段界：双语描述常用「中文主句 · English tagline」，
+    #    以前整段拼回，中文简介后面就拖着一条英文尾巴（MacOverseas 实测）。
+    raw = [p.strip() for p in re.split(r"(?<=[，、：:；。！？·])", intro) if p.strip()]
     cn_parts = []
     for p in raw:
         if not _has_cn(p):
@@ -13433,10 +13453,20 @@ def _oss_cn_intro(it, limit=30):
         # 一个能独立看懂的收口点：≥6 汉字，且末尾不是悬空虚词/半截标点
         return bool(x) and _cn_count(x) >= 6 and not re.search(_dangling, x)
 
+    # 【2026-12-22 十五修】只说了「这是个开源仓库」这种壳子句，等于什么都没说；
+    # 实测 origami-oss 首句是「Origami 开源软件仓库。」，剥掉英文名后整条简介只剩
+    # 「开源软件仓库」。壳子句直接跳过，用后面真正讲用途的那句。
+    _VACUOUS = {"开源项目", "开源", "项目", "仓库", "开源仓库", "开源软件仓库",
+                "软件仓库", "代码仓库", "代码库", "镜像", "库", "软件", "开源代码"}
+    def _vacuous(x):
+        s = re.sub(r"[^0-9A-Za-z\u4e00-\u9fff]", "", x or "")
+        s = re.sub(r"^[0-9A-Za-z]+", "", s)
+        return (not s) or (s in _VACUOUS)
+
     # ④ 按句末标点分句：整句在预算内就整句用，最干净
     sentences = [s.strip() for s in re.split(r"(?<=[。！？；])", text) if s.strip()]
     for sent in sentences:
-        if not _has_cn(sent):
+        if not _has_cn(sent) or _vacuous(sent):
             continue
         whole_sent = _clean(sent)
         if _whole(whole_sent) and len(whole_sent) <= limit:
@@ -13456,8 +13486,11 @@ def _oss_cn_intro(it, limit=30):
             out = trial
         if best:
             return best
-    # ⑥ 没有任何完整收口点：宁可给一整句（两行退字号能放下），也绝不硬截半句
-    return _clean(sentences[0]) if sentences else fallback
+    # ⑥ 没有任何完整收口点：宁可给一整句（两行退字号能放下），也绝不硬截半句；
+    #    整池只剩壳子句时走兜底标签（_oss_cn_usable 会据此把这条挡在榜外），
+    #    绝不把「开源软件仓库」当用途说明摆上卡片。
+    usable = [s for s in sentences if _has_cn(s) and not _vacuous(s)]
+    return _clean(usable[0]) if usable else fallback
 
 
 def _oss_cn_usable(it):
