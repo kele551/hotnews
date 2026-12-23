@@ -12455,6 +12455,21 @@ OSS_OLD_MIN_STARS = 2000
 OSS_OLD_PUSH_DAYS = 7
 OSS_OLD_PER_PAGE = 100
 OSS_OLD_MAX_PAGE = 4         # 每轮换一页，四轮扫 400 条，总星不高但突然爆的老仓也能轮到
+# 【2026-12-23 十六修】中量级老仓加速流：主池按**累计星标降序**只扫前 4 页（400 条），
+# 实测 2 万星以下的老仓永远排不进来 —— NVIDIA/NOCA（7 月建库、★9.6k、一天涨 2.5k）
+# 三个榜全漏。补一路 side 查询：同一套「建库 30 天以上 + 近 7 天有推送」口径，
+# 星标限制 stars:2000..30000，**从第 5 页接着往下扫**（1~4 页主池已经扫过，别重复花钱），
+# 一小时翻一页、第 22 页回到第 5 页：18 小时把 30k→9k 这段星标带整条过一遍。
+# 实测依据（2026-12-23）：stars:2000..30000 共 9824 个仓，≥9651 星的就有 2151 个；
+# 而 GitHub search 单条查询最多只给 1000 条结果（page×per_page 超了直接报错），
+# 所以「一条查询翻到第 22 页」这条路走不通 —— 必须按星标**切段**，每段各自翻页。
+# 切法：每 5000 星一段（塔尖单独的 25k-30k 段 + 20k-25k + 15k-20k + 10k-15k + 5k-10k），
+# 段内 stars desc、最多翻 10 页（1000 条上限刚好用满）。游标按「页在外、段在内」
+# 转：一小时一段，5 小时就能把每段的前 100 条过一遍 —— NOCA ★9.6k 正好落在
+# 5k-10k 段的前列，第一轮就能被看见。
+OSS_OLD_MID_BANDS = ((5000, 10000), (10000, 15000), (15000, 20000),
+                     (20000, 25000), (25000, 30000))
+OSS_OLD_MID_MAX_PAGE = 10    # search 单查询最多 1000 条结果，100/页 → 10 页用满
 # 【2026-12-03】6h→1h：长期快照按仓库名记基准，页翻得越快、同一页回访间隔越短，
 # 速榜真实净增出值越快（原来一整轮 24h 才回到第一页，用户看到的就是长期空白）。
 # 每小时 1 次搜索请求，量级无感。
@@ -12462,7 +12477,8 @@ OSS_OLD_TTL = 1 * 3600
 OSS_OLD_FAIL_TTL = 600
 _OSS_OLD_CACHE_FILE = os.path.join(
     os.getenv("LOCALAPPDATA") or tempfile.gettempdir(), "hotnews", "oss_old_cache.json")
-_OSS_OLD = {"ts": 0.0, "items": [], "note": "", "next_try": 0.0, "page": 1}
+_OSS_OLD = {"ts": 0.0, "items": [], "note": "", "next_try": 0.0, "page": 1,
+            "mid_i": 0}
 _OSS_OLD_LOCK = threading.Lock()
 _OSS_OLD_BUSY = [False]
 # 【2026-11-13】取候选池时多抓一批再挑：闸门会剔除「站方简介为空」的仓库
@@ -12702,7 +12718,7 @@ def _oss_window_date(days=OSS_WINDOW_DAYS, today=None):
 
 def _oss_search_url(days=OSS_WINDOW_DAYS, limit=OSS_LIMIT, today=None,
                     min_days=None, min_stars=0, pushed_days=0, offset=0,
-                    older_than_days=None):
+                    older_than_days=None, max_stars=0, sort="stars"):
     """search 地址。`>` 必须转义成 %3E，GitHub 那边对裸 `>` 的容忍度不稳定，别赌。
 
     【2026-11-28 四榜分工】多出四个可选区间参数，让每个榜查自己的池子：
@@ -12714,6 +12730,9 @@ def _oss_search_url(days=OSS_WINDOW_DAYS, limit=OSS_LIMIT, today=None,
       · min_stars   —— 星标门槛（stars:>=N）
       · pushed_days —— 近 N 天还有代码推送（pushed:>该日期），老仓池用它挡停更仓
       · offset      —— 翻第几页（1 起），老仓池每轮换页扩大覆盖
+    【2026-12-23 十六修】再加两个：
+      · max_stars   —— 与 min_stars 组成星标**区间** stars:lo..hi（中量级流用它把塔尖挡掉）
+      · sort        —— 排序键，默认 stars；中量级流传 updated，让「最近刚推过」的浮上来
     全部缺省时仍是老口径（只有 created:>N 天前、按星标降序），老调用一处不用改。
     """
     # 【2026-11-28 实测】两个 created: 一起写会被 GitHub 当成「或」（实测月榜因此
@@ -12725,12 +12744,15 @@ def _oss_search_url(days=OSS_WINDOW_DAYS, limit=OSS_LIMIT, today=None,
                                 _oss_window_date(min_days, today))]
     else:
         q = ["created:>%s" % _oss_window_date(days, today)]
-    if min_stars and int(min_stars) > 0:
+    if max_stars and int(max_stars) > 0:
+        # 区间写法：GitHub 的 stars: 支持 lo..hi，比叠两个 stars: 条件稳
+        q.append("stars:%d..%d" % (int(min_stars or 0), int(max_stars)))
+    elif min_stars and int(min_stars) > 0:
         q.append("stars:>=%d" % int(min_stars))
     if pushed_days and int(pushed_days) > 0:
         q.append("pushed:>%s" % _oss_window_date(pushed_days, today))
     # 【2026-11-13】per_page 取「要显示的条数 + 候选余量」：闸门筛完还要够 20 条。
-    params = {"q": " ".join(q), "sort": "stars", "order": "desc",
+    params = {"q": " ".join(q), "sort": (sort or "stars"), "order": "desc",
               "per_page": max(1, min(100, int(limit) + OSS_POOL_EXTRA))}
     if offset:
         params["page"] = max(1, int(offset))
@@ -14034,46 +14056,88 @@ def _oss_rt_apply(items, fetch=None):
     return done
 
 
-def _oss_old_refresh():
-    """抓一轮老仓池：建库 30 天以上、近 7 天有推送、累计 ≥ 2000 星，按星标查 100 条。
+def _oss_old_pull(page, mid=False, band=None):
+    """抓一路老仓候选。mid=False → 主池（按累计星标降序）；mid=True → 中量级流。
 
-    每轮换一页（page 1→4 循环），四轮扫 400 条：总星不高但突然爆的老仓也轮得到。
-    抓到就交给 _oss_speed_rebuild("old") 算真实净增；失败保留上一批，不抛异常。
+    【2026-12-23 十六修】两路共用同一套「建库 30 天以上 + 近 7 天有推送」口径，
+    差别只在星标区间和页码：主池 stars>=2000 扫第 1~4 页（塔尖）；中量级流按
+    band=(lo, hi) 切成 5k 一段，段内 stars desc 翻页，专补塔尖池轮不到的缝。
+    返回 list（可能为空），抓不到回 None —— 调用方据此决定这一路要不要翻页。
     """
     today = datetime.now(CST)
-    with _OSS_OLD_LOCK:
-        page = int(_OSS_OLD.get("page") or 1)
-    url = _oss_search_url(limit=60, today=today,
-                          older_than_days=OSS_WINDOW_DAYS,
-                          min_stars=OSS_OLD_MIN_STARS,
-                          pushed_days=OSS_OLD_PUSH_DAYS, offset=page)
+    tag = "（中量级流）" if mid else ""
+    if mid:
+        lo, hi = band or OSS_OLD_MID_BANDS[0]
+        url = _oss_search_url(limit=100, today=today,
+                              older_than_days=OSS_WINDOW_DAYS,
+                              min_stars=lo, max_stars=hi,
+                              pushed_days=OSS_OLD_PUSH_DAYS, offset=page)
+    else:
+        url = _oss_search_url(limit=60, today=today,
+                              older_than_days=OSS_WINDOW_DAYS,
+                              min_stars=OSS_OLD_MIN_STARS,
+                              pushed_days=OSS_OLD_PUSH_DAYS, offset=page)
     try:
         raw = _fetch(url, timeout=OSS_TIMEOUT, extra_headers=_github_headers())
     except Exception as ex:
-        raw = None
-        print("[warn] 开源老仓池抓取异常: %s" % type(ex).__name__)
+        print("[warn] 开源老仓池%s抓取异常: %s" % (tag, type(ex).__name__))
+        return None
     if isinstance(raw, tuple):
         raw = raw[0]
     if not raw:
-        with _OSS_OLD_LOCK:
-            _OSS_OLD["next_try"] = time.time() + OSS_OLD_FAIL_TTL
-            _OSS_OLD["note"] = "抓取失败，显示上一批"
-        print("[warn] 开源老仓池: 本轮没抓到，保留上一批")
-        return -1
+        return None
     try:
         payload = json.loads(raw.decode("utf-8", "ignore"))
     except Exception:
-        with _OSS_OLD_LOCK:
-            _OSS_OLD["next_try"] = time.time() + OSS_OLD_FAIL_TTL
-            _OSS_OLD["note"] = "响应解析失败"
-        return -1
+        return None
     use_tr = bool(CONFIG.get("translate", {}).get("enabled", False))
     items = _oss_items_from_payload(
-        payload, days=OSS_WINDOW_DAYS, limit=OSS_SPEED_LIMIT + 10, today=today,
+        payload, days=OSS_WINDOW_DAYS,
+        limit=(100 if mid else OSS_SPEED_LIMIT + 10), today=today,
         translate=(_translate_text if use_tr else None),
         head_extra="老仓加速（建库 30 天以上）")
+    return items or []
+
+
+def _oss_old_refresh():
+    """抓一轮老仓池：建库 30 天以上、近 7 天有推送、累计 ≥ 2000 星。
+
+    两路并起来当候选池（十六修）：
+      · 主池    —— stars>=2000，stars desc，每轮换一页（1→4），扫塔尖 400 条；
+      · 中量级流 —— 每 5000 星切一段（30k 往下到 5k），段内 stars desc 翻页，
+                    游标「页在外、段在内」，一小时一段：5 小时把每段前 100 条过一遍，
+                    专补塔尖池永远轮不到的缝（NVIDIA/NOCA 就在 5k-10k 段的前列）。
+    两路按仓库名去重后交给 _oss_speed_rebuild("old") 算真实净增；任一路失败就
+    只吃另一路，两路全失败才保留上一批，绝不抛异常。
+    """
     with _OSS_OLD_LOCK:
-        _OSS_OLD["page"] = 1 if page >= OSS_OLD_MAX_PAGE else page + 1
+        page = int(_OSS_OLD.get("page") or 1)
+        mid_i = int(_OSS_OLD.get("mid_i") or 0)
+    slots = len(OSS_OLD_MID_BANDS) * OSS_OLD_MID_MAX_PAGE
+    mid_i = mid_i % slots if slots else 0
+    mid_page = mid_i // len(OSS_OLD_MID_BANDS) + 1
+    band = OSS_OLD_MID_BANDS[mid_i % len(OSS_OLD_MID_BANDS)]
+    main_items = _oss_old_pull(page, mid=False)
+    mid_items = _oss_old_pull(mid_page, mid=True, band=band)
+    if main_items is None and mid_items is None:
+        with _OSS_OLD_LOCK:
+            _OSS_OLD["next_try"] = time.time() + OSS_OLD_FAIL_TTL
+            _OSS_OLD["note"] = "抓取失败，显示上一批"
+        print("[warn] 开源老仓池: 两路都没抓到，保留上一批")
+        return -1
+    items = []
+    seen = set()
+    for it in list(main_items or []) + list(mid_items or []):
+        key = (it.get("title") or "").strip().lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        items.append(it)
+    with _OSS_OLD_LOCK:
+        if main_items is not None:
+            _OSS_OLD["page"] = 1 if page >= OSS_OLD_MAX_PAGE else page + 1
+        if mid_items is not None and slots:
+            _OSS_OLD["mid_i"] = (mid_i + 1) % slots
     if not items:
         with _OSS_OLD_LOCK:
             _OSS_OLD["next_try"] = time.time() + OSS_OLD_FAIL_TTL
@@ -14095,8 +14159,8 @@ def _oss_old_refresh():
         _OSS_OLD["next_try"] = 0.0
     _note_item_hosts(items)
     _oss_old_save_disk()
-    print("[ok] 开源老仓池: %d 条（建库 30 天以上 · 近 7 天有推送 · 第 %d 页）"
-          % (len(items), page))
+    print("[ok] 开源老仓池: %d 条（主池第 %d 页 %d 条 + 中量级第 %d 页 %d 条）"
+          % (len(items), page, len(main_items or []), mid_page, len(mid_items or [])))
     try:
         _oss_speed_rebuild("old", items)
     except Exception as ex:
@@ -14119,6 +14183,9 @@ def _oss_old_load_disk():
             _OSS_OLD["items"] = items
             _OSS_OLD["ts"] = float(d.get("ts") or 0)
             _OSS_OLD["page"] = int(d.get("page") or 1)
+            # 【2026-12-23 十六修】中量级流的翻页位置也读回来，不然每次重启都从
+            # 第 1 页重扫，四轮覆盖就退化成同一页反复看。
+            _OSS_OLD["mid_i"] = int(d.get("mid_i") or 0)
             _OSS_OLD["note"] = "本机缓存"
         # 【2026-12-03 速榜实时化】ETag 缓存一起读回：重启后第一轮 304 不计配额，
         # 不然每次重启都要重花 50 次请求把额度烧一遍。
@@ -14140,6 +14207,7 @@ def _oss_old_save_disk():
         os.makedirs(os.path.dirname(_OSS_OLD_CACHE_FILE), exist_ok=True)
         with _OSS_OLD_LOCK:
             blob = {"ts": _OSS_OLD["ts"], "page": _OSS_OLD.get("page") or 1,
+                    "mid_i": _OSS_OLD.get("mid_i") or 0,
                     "items": _OSS_OLD["items"]}
         with _OSS_RT_LOCK:
             blob["rt"] = dict(_OSS_RT)

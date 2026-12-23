@@ -85,6 +85,7 @@ WANT_CONSTS = {"OSS_ENABLED", "OSS_CLS", "OSS_SOURCE_ID", "OSS_SOURCE_LABEL",
                "_OSS_INSTALLED_MAP", "_OSS_FALLBACK_MAP", "_OSS_WATCH_VER",
                "OSS_MONTH_MIN_AGE", "OSS_MONTH_MIN_STARS", "OSS_WEEK_MIN_STARS",
                "OSS_OLD_MIN_STARS", "OSS_OLD_PUSH_DAYS", "OSS_OLD_TTL",
+               "OSS_OLD_MID_BANDS", "OSS_OLD_MID_MAX_PAGE",
                "OSS_RT_MAX"}
 
 CST = timezone(timedelta(hours=8))
@@ -181,6 +182,23 @@ def main():
                "per_page=%d" % (20 + ns["OSS_POOL_EXTRA"]) in u, u)
     check_true("per_page 上限夹到 100",
                "per_page=100" in ns["_oss_search_url"](30, 500, FIXED_TODAY), u)
+    # 【2026-12-23 十六修】中量级老仓加速流：星标切段 + 段内翻页
+    u_mid = ns["_oss_search_url"](30, 100, FIXED_TODAY, older_than_days=30,
+                                  min_stars=5000, max_stars=10000,
+                                  pushed_days=7, offset=1)
+    check_true("中量级流星标写成区间 stars:lo..hi",
+               "stars%3A5000..10000" in u_mid, u_mid)
+    check_true("中量级流不再叠 stars:>= 条件", "stars%3A%3E%3D" not in u_mid, u_mid)
+    check_true("中量级流仍按星标降序（不是按推送时间）",
+               "sort=stars" in u_mid and "sort=updated" not in u_mid, u_mid)
+    check("中量级流按每 5000 星切段、从 5k-10k 段起扫（涨星的多在这一段）",
+          list(ns["OSS_OLD_MID_BANDS"]),
+          [(5000, 10000), (10000, 15000), (15000, 20000), (20000, 25000), (25000, 30000)])
+    check_true("段内最多翻 10 页（search 单查询 1000 条上限）",
+               ns["OSS_OLD_MID_MAX_PAGE"] == 10)
+    u_old = ns["_oss_search_url"](30, 20, FIXED_TODAY, older_than_days=30, min_stars=2000)
+    check_true("不传 max_stars 时仍是老口径（stars:>=N + stars 降序）",
+               "stars%3A%3E%3D2000" in u_old and "sort=stars" in u_old, u_old)
     utc = timezone.utc
     check("created_at(Z) 解成 epoch 秒",
           ns["_oss_created_ts"]("2026-10-05T09:12:33Z"),
@@ -644,11 +662,22 @@ def main():
     check_true("开机预热用老仓池重算速榜", calls_inside(tree, "_warmup", "_oss_speed_seed"))
     check_true("/api/oss 会踢老仓池后台一轮", calls_inside(tree, "api_oss", "_kick_oss_old"))
     _orf = "".join(ast.unparse(n) for n in fnodes(tree, "_oss_old_refresh"))
+    _orp = "".join(ast.unparse(n) for n in fnodes(tree, "_oss_old_pull"))
     check_true("老仓池查询写了建库下限 / 星标门槛 / 推送时间 / 翻页",
-               "min_stars" in _orf and "pushed_days" in _orf and "offset" in _orf)
+               "min_stars" in _orp and "pushed_days" in _orp and "offset" in _orp)
     check_true("老仓池第 4 页后回到第 1 页（四轮扫 400 条）",
                "OSS_OLD_MAX_PAGE" in _orf and '_OSS_OLD[' in _orf)
     check_true("抓取失败保留上一批、不抛异常", "OSS_OLD_FAIL_TTL" in _orf and "return -1" in _orf)
+    # 【2026-12-23 十六修】中量级老仓加速流（补 NVIDIA/NOCA 那种漏项）
+    check_true("中量级流用星标区间（max_stars + band）",
+               "max_stars" in _orp and "band" in _orp, _orp[:200])
+    check_true("中量级流游标页在外、段在内，走完一轮回卷",
+               "OSS_OLD_MID_BANDS" in _orf and "OSS_OLD_MID_MAX_PAGE" in _orf
+               and "mid_i" in _orf)
+    check_true("两路按仓库名去重后并成一批",
+               "seen" in _orf and "lower()" in _orf and "main_items" in _orf)
+    check_true("中量级流游标位置也落盘", "mid_i" in "".join(
+        ast.unparse(n) for n in fnodes(tree, "_oss_old_save_disk")))
     check_true("涨速榜不额外发请求（重建函数里没有 _fetch）",
                not calls_inside(tree, "_oss_speed_rebuild", "_fetch"))
     # 用户要求：气泡最后一条不再追加更新条数提示（会挤占新闻正文）
