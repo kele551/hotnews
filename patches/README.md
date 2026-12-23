@@ -23,8 +23,8 @@ git -C $t commit -m "patch: seq <n> 修 xxx"
 - `seq` 必须比上一号大（客户端拒绝回滚）；**别删旧补丁**，老客户端要按序号追。
 - 只放代码文件（server.py、app.py、patcher.py 这类）；配置、缓存、日志不进补丁。
 - 补丁下载后**下次启动**才生效；启动后 20 秒自证健康，连着两次起不来会自动退回上一版。
-- 打包用仓库外那把私钥（`F:\Harness\secrets\raw\hotnews-ed25519.key`），公钥已在客户端里（`f6931bd2…`）。
-- 本地验证：`python tools\热更通道自测.py`；真机滚动验证见 `%TEMP%\hn-hotpatch-e2e` 的做法（`HOTNEWS_PATCH_BASE` 指本地 http.server）。
+- 打包用仓库外那把私钥（`F:\AgentWorkspace\secrets\raw\hotnews-ed25519.key`），公钥已在客户端里（`f6931bd2…`）。
+- 本地验证：`python tools\热更通道自测.py`；真机滚动验证见 `F:\AgentWorkspace\tmp\hn-hotpatch-e2e` 的做法（`HOTNEWS_PATCH_BASE` 指本地 http.server，别用 C 盘临时目录）。
 
 ## 速榜候选池与请求成本（seq 12 起）
 
