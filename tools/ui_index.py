@@ -166,8 +166,17 @@ def mirror_copies(cfg):
                     d["--" + re.sub(r"[A-Z]", lambda m: "-" + m.group(0).lower(), str(k))] = str(v)
                 out.append(("镜像 " + rel + ":" + mr["name"], th, d))
         elif kind == "css-text":
+            text = _read(os.path.join(BASE, rel))
+            reg = mr.get("region")
+            if reg and len(reg) == 2:
+                i, j = text.find(reg[0]), text.find(reg[1])
+                if i >= 0 and j > i:
+                    text = text[i:j]
+                else:
+                    print("  ✗ 镜像 %s 的区域标记找不到：%s / %s" % (rel, reg[0], reg[1]))
+                    continue
             got = {}
-            for sel, vs in blocks(_read(os.path.join(BASE, rel))):
+            for sel, vs in blocks(text):
                 if not is_root(sel):
                     continue
                 th = theme_of(sel)
@@ -263,9 +272,11 @@ def write_block(block):
         act = "已刷新"
     else:
         if not cur.strip():
+            name = os.path.basename(BASE)
+            if name.lower() in ("repo", "src", "app"):      # 目录名叫 repo 时用上一级项目名
+                name = os.path.basename(os.path.dirname(BASE))
             cur = ("# %s · 助手须知\n\n本文件给 AI 助手读：改动前先看这里，别凭记忆猜参数。\n"
-                   "项目规则以 `F:\\AgentWorkspace\\AGENTS.md` 与 `rules\\` 为准。\n\n"
-                   % os.path.basename(BASE))
+                   "项目规则以 `F:\\AgentWorkspace\\AGENTS.md` 与 `rules\\` 为准。\n\n" % name)
         sep = "" if cur.endswith("\n\n") else ("\n" if cur.endswith("\n") else "\n\n")
         new = cur + sep + block + "\n"
         act = "已追加"
@@ -284,10 +295,12 @@ def hardcoded(copies):
             if v.startswith("#") and len(v) in (4, 7):
                 vals.setdefault(norm(v), set()).add(k)
     hits = {}
-    page_files = {c[0] for c in copies}
+    skip = set()
+    for label, th, d in copies:            # 页面与镜像本身就是令牌住的地方，不算「照抄」
+        skip.add(label.split(":", 1)[0].replace("镜像 ", "").strip().replace("\\", "/"))
     for p in _walk(CODE_EXT):
         rel = os.path.relpath(p, BASE).replace("\\", "/")
-        if rel in page_files:
+        if rel in skip:
             continue
         text = _read(p)
         for hexv, toks in vals.items():
