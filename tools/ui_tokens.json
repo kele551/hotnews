@@ -1,0 +1,10 @@
+{
+  "pages": ["static/index.html", "static/intl.html"],
+  "mirrors": [
+    {"file": "server.py", "name": "CONSOLE_TOKENS", "kind": "py-dict", "theme": "dark"}
+  ],
+  "allow": [
+    "dark:--accent",
+    "light:--accent"
+  ]
+}

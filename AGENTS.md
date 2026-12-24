@@ -101,48 +101,56 @@ GitHub Issues 里带 `good first issue` / `help wanted` 标签的条目，每条
   and state how you verified it (which command, which column).
 - **Backlog**: [TASKS.md](TASKS.md) and issues labelled `good first issue`.
 
-<!-- UI:TOKENS:START sha256=4d816715be8df90e page=473da8fc7fb6 -->
+<!-- UI:TOKENS:START sha256=4be254f9b50ffc96 page=21afd0d251b0 -->
 ## 设计令牌索引（`tools/ui_index.py` 生成，别手改）
 
-- 出处：`static/index.html` 的 `:root`（暗色档）与 `[data-theme="light"]`（亮色档）
-- 镜像：`server.py` 的 `CONSOLE_TOKENS`（气泡取色），**必须逐字跟随页面**；`tests/test_balloon_layout.py` 在闸
-- 改色/改字号：只改页面那两块 → `python tools\ui_index.py init` 刷新本块 → 跑测试；**别在页面或气泡里写死色号**
-- 自检：`python tools\ui_index.py check`（块过期、页面与镜像漂移都会报出来并退 1）
-- 令牌 `--src-*` 是来源标签的 HSL 参数（`hsl(var(--sh) var(--src-s) var(--src-l))`），不是色号
+- 出处：`static/index.html`、`static/intl.html` 里的 `:root`（暗色档）与 `[data-theme="light"]`（亮色档），**只改这里**
+- 镜像（代码里取色用的副本）必须逐字跟随页面。改完跑 `init` 刷本块，再跑 `check` 过闸
+- **别在页面或代码里写死色号**：要新色就加令牌，要改色就改令牌
+- 自检：`python tools\ui_index.py check`（块过期 / 跨副本漂移都会报出来并退 1）
 
-| 令牌 | 暗色档 | 亮色档 |
-|---|---|---|
-| `--font` | `"Manrope","Geist","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif` | `-` |
-| `--mono` | `"Cascadia Mono",Consolas,"Courier New",monospace` | `-` |
-| `--bg` | `#171a20` | `#f3f5f9` |
-| `--bg-1` | `#1c2027` | `#e9edf4` |
-| `--card` | `#20252d` | `#ffffff` |
-| `--card-2` | `#262d37` | `#f7f9fc` |
-| `--line` | `#303844` | `#e2e7ef` |
-| `--line-2` | `#3e4856` | `#d3dae5` |
-| `--txt` | `#e7ebf1` | `#17202b` |
-| `--txt-2` | `#a3aebe` | `#5b6675` |
-| `--txt-3` | `#8b95a3` | `#8a96a5` |
-| `--ok` | `#3ecf8e` | `#12a150` |
-| `--warn` | `#f0b429` | `#a86f00` |
-| `--danger` | `#ff6b70` | `#d13438` |
-| `--info` | `#4f8cff` | `#1a5fd0` |
-| `--accent` | `#ef6a3a` | `#c94a1a` |
-| `--accent-ink` | `#2a0f05` | `#fff` |
-| `--fs-title` | `20px` | `-` |
-| `--fs-h` | `14px` | `-` |
-| `--fs-body` | `13px` | `-` |
-| `--fs-meta` | `12px` | `-` |
-| `--fs-micro` | `11px` | `-` |
-| `--r-card` | `10px` | `-` |
-| `--r-btn` | `8px` | `-` |
-| `--r-pill` | `999px` | `-` |
-| `--shadow-1` | `0 1px 0 rgba(0,0,0,.18)` | `0 1px 0 rgba(16,30,54,.04)` |
-| `--shadow-2` | `0 14px 40px rgba(0,0,0,.45)` | `0 18px 40px rgba(20,34,60,.14)` |
-| `--sw-knob` | `#fff` | `#fff` |
-| `--top-h` | `64px` | `-` |
-| `--src-s` | `50%` | `56%` |
-| `--src-l` | `70%` | `33%` |
-| `--src-b` | `36%` | `74%` |
-| `--src-bg` | `.12` | `.08` |
+| 令牌 | index.html·暗 | index.html·亮 | intl.html·暗 | intl.html·亮 | 镜像·镜像 server.py·暗 |
+|---|---|---|---|---|---|
+| `--bg` | `#171a20` | `#f3f5f9` | `#171a20` | `#f3f5f9` | - |
+| `--card` | `#20252d` | `#ffffff` | `#20252d` | `#ffffff` | `#20252d` |
+| `--accent` | `#ef6a3a` | `#c94a1a` | `#ef6a3a` | `#c94a1a` | `#ef6a3a` |
+| `--accent-ink` | `#2a0f05` | `#fff` | `#2a0f05` | `#fff` | - |
+| `--accent_ink` | - | - | - | - | `#2a0f05` |
+| `--bg-1` | `#1c2027` | `#e9edf4` | `#1c2027` | `#e9edf4` | - |
+| `--card-2` | `#262d37` | `#f7f9fc` | `#262d37` | `#f7f9fc` | - |
+| `--card2` | - | - | - | - | `#262d37` |
+| `--danger` | `#ff6b70` | `#d13438` | `#ff6b70` | `#d13438` | `#ff6b70` |
+| `--font` | `"Manrope","Geist","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif` | - | `"Manrope","Geist","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif` | - | - |
+| `--fs-body` | `13px` | - | `13px` | - | - |
+| `--fs-h` | `14px` | - | `14px` | - | - |
+| `--fs-meta` | `12px` | - | `12px` | - | - |
+| `--fs-micro` | `11px` | - | `11px` | - | - |
+| `--fs-title` | `20px` | - | `20px` | - | - |
+| `--info` | `#4f8cff` | `#1a5fd0` | `#4f8cff` | `#1a5fd0` | `#4f8cff` |
+| `--line` | `#303844` | `#e2e7ef` | `#303844` | `#e2e7ef` | `#303844` |
+| `--line-2` | `#3e4856` | `#d3dae5` | `#3e4856` | `#d3dae5` | - |
+| `--line2` | - | - | - | - | `#3e4856` |
+| `--mono` | `"Cascadia Mono",Consolas,"Courier New",monospace` | - | `"Cascadia Mono",Consolas,"Courier New",monospace` | - | - |
+| `--ok` | `#3ecf8e` | `#12a150` | `#3ecf8e` | `#12a150` | `#3ecf8e` |
+| `--r-btn` | `8px` | - | `8px` | - | - |
+| `--r-card` | `10px` | - | `10px` | - | - |
+| `--r-pill` | `999px` | - | `999px` | - | - |
+| `--shadow-1` | `0 1px 0 rgba(0,0,0,.18)` | `0 1px 0 rgba(16,30,54,.04)` | `0 1px 0 rgba(0,0,0,.18)` | `0 1px 0 rgba(16,30,54,.04)` | - |
+| `--shadow-2` | `0 14px 40px rgba(0,0,0,.45)` | `0 18px 40px rgba(20,34,60,.14)` | `0 14px 40px rgba(0,0,0,.45)` | `0 18px 40px rgba(20,34,60,.14)` | - |
+| `--src-b` | `36%` | `74%` | `36%` | `74%` | - |
+| `--src-bg` | `.12` | `.08` | `.12` | `.08` | - |
+| `--src-l` | `70%` | `33%` | `70%` | `33%` | - |
+| `--src-s` | `50%` | `56%` | `50%` | `56%` | - |
+| `--src_a` | - | - | - | - | `0.12` |
+| `--src_b` | - | - | - | - | `36` |
+| `--src_l` | - | - | - | - | `70` |
+| `--src_s` | - | - | - | - | `50` |
+| `--sw-knob` | `#fff` | `#fff` | - | - | - |
+| `--top-h` | `64px` | - | - | - | - |
+| `--txt` | `#e7ebf1` | `#17202b` | `#e7ebf1` | `#17202b` | `#e7ebf1` |
+| `--txt-2` | `#a3aebe` | `#5b6675` | `#a3aebe` | `#5b6675` | - |
+| `--txt-3` | `#8b95a3` | `#8a96a5` | `#8b95a3` | `#8a96a5` | - |
+| `--txt2` | - | - | - | - | `#a3aebe` |
+| `--txt3` | - | - | - | - | `#8b95a3` |
+| `--warn` | `#f0b429` | `#a86f00` | `#f0b429` | `#a86f00` | `#f0b429` |
 <!-- UI:TOKENS:END -->

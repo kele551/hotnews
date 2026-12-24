@@ -41,7 +41,8 @@
 | `build.py`、`build_exe.spec` | 打包（`python build.py` / `--list` 核对清单） | 改打包清单 |
 | `tools/preflight_release.py` | **发版前自检闸门**（版本一致性、口径断言、事故复现项等） | 发版前必跑；新增检查项 |
 | `tools/patch_index.py` | 页面静态资源的小工具 | 前端构建辅助 |
-| `tools/ui_index.py` | **设计令牌索引**：把 `:root` / `[data-theme="light"]` 的令牌表写进 `AGENTS.md` 受管块（`init`），校验块是否过期、页面与 `CONSOLE_TOKENS` 是否漂移（`check`） | 改颜色/字号后跑 `init`；改气泡取色后跑 `check` |
+| `tools/ui_index.py` | **设计令牌索引**（通用版）：把 `:root` / `[data-theme="light"]` 的令牌表写进 `AGENTS.md` 受管块（`init`），校验块是否过期、各页面与代码镜像（`CONSOLE_TOKENS`、py 内嵌 CSS）之间是否漂移（`check`） | 改颜色/字号后跑 `init`；改气泡取色后跑 `check` |
+| `tools/ui_tokens.json` | 上面那个工具的配置（页面清单、镜像位置、豁免令牌） | 新增页面/新增镜像时补一行 |
 | `docs/` | 治理文档（合规 / 安全 / 贡献 / 签名政策 / 行为准则 / 更新记录） | 文档类改动 |
 | `说明.txt` | 随程序给用户看的说明书 | 面向用户的功能说明 |
 

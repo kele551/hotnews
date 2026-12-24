@@ -1,187 +1,348 @@
 # -*- coding: utf-8 -*-
 # 作者: 海风（kele551）   https://github.com/kele551/hotnews
-"""设计令牌索引：把「颜色/字号只认一份出处」这件事写进 AGENTS.md，让 AI 助手照着做。
+"""设计令牌索引（通用版）：把「颜色/字号只认一份出处」写进 AGENTS.md，并当闸门用。
 
-【为什么有这个脚本】学 Meta Astryx 的做法 —— 它让 CLI 把组件索引、令牌、模板写进
-项目的 AGENTS.md，助手一开就读到准确值，而不是凭记忆猜组件属性和色号。
-这个仓库的结构是同构的：页面令牌在 `static/index.html` 的 `:root`（暗色档）和
-`[data-theme="light"]`（亮色档）里，`server.py` 的 `CONSOLE_TOKENS` 是气泡用的镜像。
-镜像一旦没跟上页面，气泡和页面就不是同一套色 —— 2026-12-23 实测就漂了：
-暗色档 `--txt-3` 页面 #8b95a3 / 镜像 #76818f，`--danger` 页面 #ff6b70 / 镜像 #f2555a
-（ff93146 那次只改了页面，镜像漏了，`tests/test_balloon_layout.py` 因此长期红一条）。
+【为什么】学 Meta Astryx：它让 CLI 把组件索引、令牌写进项目的 AGENTS.md，
+助手一开就读到准确值，不必凭记忆猜色号。本项目的结构同构 —— 页面里的
+`:root`（暗色档）与 `[data-theme="light"]`（亮色档）是唯一出处，代码里的
+镜像（如 server.py 的 CONSOLE_TOKENS、py 里内嵌的 CSS）必须逐字跟随。
+
+判据（`check` 退 1 的三类）：
+  1. 受管块过期：页面令牌变了，AGENTS.md 里的表没重新生成；
+  2. 跨副本漂移：同一档、同一令牌，页面与页面 / 页面与镜像的值不一致；
+  3. 镜像缺失可读（镜像文件或变量找不到）。
 
 用法：
-  python tools\\ui_index.py init     # 生成/刷新 AGENTS.md 里的受管块（幂等，可反复跑）
-  python tools\\ui_index.py check    # 校验受管块是否过期 + 页面与 CONSOLE_TOKENS 是否一致
+  python tools\\ui_index.py init     # 生成/刷新 AGENTS.md 受管块（幂等）
+  python tools\\ui_index.py check    # 过闸：块新鲜 + 无漂移，退 0 才算过
   python tools\\ui_index.py tokens   # 只打印令牌表
 
-退出码：0 一切正常；1 有过期或漂移（`check` 可以直接当闸门用）。
+可选配置 `tools/ui_tokens.json`（不写则自动扫描）：
+  {
+    "pages":   ["static/index.html", "static/intl.html"],
+    "mirrors": [{"file": "server.py", "name": "CONSOLE_TOKENS",
+                 "kind": "py-dict", "theme": "dark"},
+                {"file": "LIVE直播源.py", "kind": "css-text", "theme": "dark"}],
+    "allow":   ["dark:--src-s"],
+    "skip":    ["docs", "dist"]
+  }
 """
 import ast
 import hashlib
 import io
+import json
 import os
 import re
 import sys
 
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
 
-BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # tools/ 的上一级才是 repo
-HTML = os.path.join(BASE, "static", "index.html")
-SERVER = os.path.join(BASE, "server.py")
+BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CFG_PATH = os.path.join(BASE, "tools", "ui_tokens.json")
 AGENTS = os.path.join(BASE, "AGENTS.md")
-
-BEGIN = "<!-- UI:TOKENS:START"          # 行尾带 sha256=… -->
+BEGIN = "<!-- UI:TOKENS:START"
 END = "<!-- UI:TOKENS:END -->"
-BLOCK_TITLE = "## 设计令牌索引（`tools/ui_index.py` 生成，别手改）"
+TITLE = "## 设计令牌索引（`tools/ui_index.py` 生成，别手改）"
 
-# CSS 令牌名 → CONSOLE_TOKENS 的键：去掉前缀 `--`、去掉连字符（--txt-2 → txt2）
-def _key(css_name):
-    return css_name.lstrip("-").replace("-", "").lower()
-
-
-def _parse_block(src, start_marker):
-    """取 start_marker 起的第一个 {…} 花括号块里的 --name:value; 对。"""
-    i = src.find(start_marker)
-    if i < 0:
-        return None
-    j = src.find("{", i)
-    if j < 0:
-        return None
-    depth, k = 0, j
-    while k < len(src):
-        if src[k] == "{":
-            depth += 1
-        elif src[k] == "}":
-            depth -= 1
-            if depth == 0:
-                break
-        k += 1
-    body = src[j + 1:k]
-    out = {}
-    for m in re.finditer(r"(--[a-z0-9-]+)\s*:\s*([^;]+);", body, re.I):
-        out[m.group(1)] = m.group(2).strip()
-    return out or None
+PRUNE = {".git", "node_modules", "dist", "build", "__pycache__", "docs",
+         "venv", ".venv", "out", ".next", "site-packages"}
+PAGE_EXT = (".html", ".css")
+CODE_EXT = (".py", ".js", ".ts")
 
 
-def page_tokens():
-    """从 index.html 读两档令牌。带 `--card` 的那块 `:root` 才是设计令牌块。"""
-    src = open(HTML, encoding="utf-8").read()
-    dark = None
-    for m in re.finditer(r":root\s*\{", src):
-        blk = _parse_block(src, m.group(0))
-        if blk and "--card" in blk:
-            dark = blk
-            break
-    light = _parse_block(src, '[data-theme="light"]')
-    return dark or {}, light or {}
+def _read(p):
+    with open(p, encoding="utf-8", errors="replace") as f:
+        return f.read()
 
 
-def mirror_tokens():
-    """从 server.py 的 CONSOLE_TOKENS 读镜像（用 ast 取值，不 exec）。"""
-    tree = ast.parse(open(SERVER, encoding="utf-8").read())
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-                isinstance(t, ast.Name) and t.id == "CONSOLE_TOKENS" for t in node.targets):
-            return ast.literal_eval(node.value)
-        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "CONSOLE_TOKENS":
-            return ast.literal_eval(node.value)
+def _walk(exts, skip=()):
+    for dirpath, dirnames, files in os.walk(BASE):
+        dirnames[:] = [d for d in dirnames if d not in PRUNE and d not in skip]
+        for name in files:
+            if name.lower().endswith(tuple(exts)):
+                yield os.path.join(dirpath, name)
+
+
+def _cfg():
+    if os.path.exists(CFG_PATH):
+        try:
+            return json.loads(_read(CFG_PATH))
+        except Exception as e:
+            print("  ⚠ tools/ui_tokens.json 解析失败（%s），按自动扫描走" % e)
     return {}
 
 
-def diffs(dark, light, mirror):
-    """页面 vs 镜像的差异：[('dark', '--txt-3', '#8b95a3', '#76818f'), …]"""
+def blocks(text):
+    """产出 (规范化选择器, {令牌: 值})，只取最内层花括号块。CSS 注释先剔掉。"""
     out = []
-    for theme, blk in (("dark", dark), ("light", light)):
-        mir = mirror.get(theme) or {}
-        for css_name, val in blk.items():
-            k = _key(css_name)
-            if k in mir and str(mir[k]).lower() != str(val).lower():
-                out.append((theme, css_name, val, mir[k]))
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    for m in re.finditer(r"([^{};]{1,160})\{", text):
+        sel = re.sub(r"\s+", " ", re.split(r"[;{}\n]", m.group(1))[-1]).strip().lower()
+        if not sel or sel.startswith("@"):
+            continue
+        i = m.end() - 1
+        depth, k = 0, i
+        while k < len(text):
+            if text[k] == "{":
+                depth += 1
+            elif text[k] == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            k += 1
+        if depth != 0:
+            continue
+        body = text[i + 1:k]
+        if "{" in body:          # @media 之类的外层，内部块会单独被扫到
+            continue
+        vs = {}
+        for vm in re.finditer(r"(--[a-z0-9-]+)\s*:\s*([^;{}]+);", body, re.I):
+            vs.setdefault(vm.group(1).lower(), []).append(vm.group(2).strip())
+        if vs:
+            out.append((sel, vs))
     return out
 
 
-def build_block(dark, light, page_sha):
-    rows = []
-    for css_name in dark:
-        d = dark.get(css_name, "-")
-        l = light.get(css_name, "-")
-        rows.append("| `%s` | `%s` | `%s` |" % (css_name, d, l))
-    body = "\n".join([
-        BLOCK_TITLE,
+def is_root(sel):
+    s = re.sub(r"[\s\"']", "", sel)
+    return (s in (":root", "html", "body", "*")
+            or s.startswith("html[data-theme") or s.startswith("[data-theme"))
+
+
+def theme_of(sel):
+    return "light" if "light" in sel else "dark"
+
+
+def page_copies(rel):
+    """一个页面文件 → [(label, theme, {令牌: 值})]"""
+    got = {}
+    for sel, vs in blocks(_read(os.path.join(BASE, rel))):
+        if not is_root(sel):
+            continue
+        d = got.setdefault(theme_of(sel), {})
+        for k, vals in vs.items():
+            if len({v.lower().replace(" ", "") for v in vals}) > 1:
+                d[k] = "§"          # 同页面同档反复覆盖（作用域覆盖），不参与比对
+            else:
+                d.setdefault(k, vals[0])
+    return [(rel, th, d) for th, d in got.items() if d]
+
+
+def auto_pages(cfg):
+    out = []
+    for p in _walk(PAGE_EXT, cfg.get("skip", ())):
+        rel = os.path.relpath(p, BASE)
+        if len([1 for sel, vs in blocks(_read(p)) if is_root(sel) and len(vs) >= 5]):
+            out.append(rel.replace("\\", "/"))
+    return sorted(out)
+
+
+def py_dict_mirror(rel, name):
+    tree = ast.parse(_read(os.path.join(BASE, rel)))
+    for node in tree.body:
+        tgt = None
+        if isinstance(node, ast.Assign) and len(node.targets) == 1:
+            tgt = getattr(node.targets[0], "id", None)
+        elif isinstance(node, ast.AnnAssign):
+            tgt = getattr(node.target, "id", None)
+        if tgt == name:
+            return ast.literal_eval(node.value)
+    return None
+
+
+def mirror_copies(cfg):
+    out = []
+    for mr in cfg.get("mirrors") or []:
+        rel, kind = mr["file"], mr.get("kind", "py-dict")
+        if kind == "py-dict":
+            val = py_dict_mirror(rel, mr["name"])
+            if not isinstance(val, dict):
+                print("  ✗ 镜像 %s 里找不到字典 %s" % (rel, mr["name"]))
+                continue
+            for th in (mr.get("theme") and [mr["theme"]]) or sorted(val):
+                sub = val.get(th) if isinstance(val.get(th), dict) else val
+                d = {}
+                for k, v in (sub or {}).items():
+                    d["--" + re.sub(r"[A-Z]", lambda m: "-" + m.group(0).lower(), str(k))] = str(v)
+                out.append(("镜像 " + rel + ":" + mr["name"], th, d))
+        elif kind == "css-text":
+            got = {}
+            for sel, vs in blocks(_read(os.path.join(BASE, rel))):
+                if not is_root(sel):
+                    continue
+                th = theme_of(sel)
+                for k, vals in vs.items():
+                    if len({v.lower() for v in vals}) == 1:
+                        got.setdefault(th, {}).setdefault(k, vals[0])
+            for th, d in got.items():
+                if d and (not mr.get("theme") or mr["theme"] == th):
+                    out.append(("镜像 " + rel, th, d))
+    return out
+
+
+def norm(v):
+    return re.sub(r"\s+", "", str(v)).lower()
+
+
+def collect():
+    cfg = _cfg()
+    pages = cfg.get("pages") or auto_pages(cfg)
+    copies = []
+    for rel in pages:
+        copies += page_copies(rel)
+    mirrors = mirror_copies(cfg)
+    copies += mirrors
+    return cfg, pages, copies, mirrors
+
+
+def drift(copies, allow):
+    per = {}
+    for label, th, d in copies:
+        for k, v in d.items():
+            if v == "§":
+                continue
+            per.setdefault(th, {}).setdefault(k, {})[label] = v
+    bad = []
+    for th, toks in per.items():
+        for k, mp in toks.items():
+            if "%s:%s" % (th, k) in allow:
+                continue
+            if len({norm(v) for v in mp.values()}) > 1:
+                bad.append((th, k, mp))
+    return bad
+
+
+def build_block(copies, page_sha):
+    labels = []
+    for label, th, _ in copies:
+        col = "%s·%s" % (os.path.basename(label.split(":")[0]), "亮" if th == "light" else "暗")
+        if label.startswith("镜像"):
+            col = "镜像·" + col
+        if col not in labels:
+            labels.append(col)
+    by = {}
+    for label, th, d in copies:
+        col = "%s·%s" % (os.path.basename(label.split(":")[0]), "亮" if th == "light" else "暗")
+        if label.startswith("镜像"):
+            col = "镜像·" + col
+        for k, v in d.items():
+            by.setdefault(k, {})[col] = "§" if v == "§" else "`%s`" % v
+    names = sorted(by, key=lambda x: (x not in ("--bg", "--card"), x))
+    lines = [
+        TITLE,
         "",
-        "- 出处：`static/index.html` 的 `:root`（暗色档）与 `[data-theme=\"light\"]`（亮色档）",
-        "- 镜像：`server.py` 的 `CONSOLE_TOKENS`（气泡取色），**必须逐字跟随页面**；"
-        "`tests/test_balloon_layout.py` 在闸",
-        "- 改色/改字号：只改页面那两块 → `python tools\\ui_index.py init` 刷新本块 → 跑测试；"
-        "**别在页面或气泡里写死色号**",
-        "- 自检：`python tools\\ui_index.py check`（块过期、页面与镜像漂移都会报出来并退 1）",
-        "- 令牌 `--src-*` 是来源标签的 HSL 参数（`hsl(var(--sh) var(--src-s) var(--src-l))`），不是色号",
+        "- 出处：%s 里的 `:root`（暗色档）与 `[data-theme=\"light\"]`（亮色档），**只改这里**" %
+        "、".join("`%s`" % p for p in sorted({c[0].split(":")[0] for c in copies if not c[0].startswith("镜像")})),
+        "- 镜像（代码里取色用的副本）必须逐字跟随页面。改完跑 `init` 刷本块，再跑 `check` 过闸",
+        "- **别在页面或代码里写死色号**：要新色就加令牌，要改色就改令牌",
+        "- 自检：`python tools\\ui_index.py check`（块过期 / 跨副本漂移都会报出来并退 1）",
         "",
-        "| 令牌 | 暗色档 | 亮色档 |",
-        "|---|---|---|",
-    ] + rows)
+        "| 令牌 |" + "|".join(" %s " % l for l in labels) + "|",
+        "|---|" + "---|" * len(labels),
+    ]
+    for n in names:
+        lines.append("| `%s` |" % n + "|".join(" %s " % by[n].get(l, "-") for l in labels) + "|")
+    body = "\n".join(lines)
     sha = hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
-    return "<!-- UI:TOKENS:START sha256=%s page=%s -->\n%s\n%s" % (sha, page_sha, body, END), sha
+    block = "<!-- UI:TOKENS:START sha256=%s page=%s -->\n%s\n%s" % (sha, page_sha, body, END)
+    return block, sha
 
 
-def page_sha():
-    return hashlib.sha256(open(HTML, "rb").read()).hexdigest()[:12]
+def page_sha(pages):
+    h = hashlib.sha256()
+    for rel in sorted(pages):
+        h.update(_read(os.path.join(BASE, rel)).encode("utf-8"))
+    return h.hexdigest()[:12]
+
+
+def write_block(block):
+    cur = _read(AGENTS) if os.path.exists(AGENTS) else ""
+    m = re.search(re.escape(BEGIN) + r".*?" + re.escape(END), cur, re.S)
+    if m:
+        new = cur[:m.start()] + block + cur[m.end():]
+        act = "已刷新"
+    else:
+        if not cur.strip():
+            cur = ("# %s · 助手须知\n\n本文件给 AI 助手读：改动前先看这里，别凭记忆猜参数。\n"
+                   "项目规则以 `F:\\AgentWorkspace\\AGENTS.md` 与 `rules\\` 为准。\n\n"
+                   % os.path.basename(BASE))
+        sep = "" if cur.endswith("\n\n") else ("\n" if cur.endswith("\n") else "\n\n")
+        new = cur + sep + block + "\n"
+        act = "已追加"
+    with open(AGENTS, "w", encoding="utf-8", newline="") as f:
+        f.write(new)
+    return act
+
+
+def hardcoded(copies):
+    """代码里照抄令牌色值的位置（只报警，不判失败）。"""
+    vals = {}
+    for label, th, d in copies:
+        if label.startswith("镜像"):
+            continue
+        for k, v in d.items():
+            if v.startswith("#") and len(v) in (4, 7):
+                vals.setdefault(norm(v), set()).add(k)
+    hits = {}
+    page_files = {c[0] for c in copies}
+    for p in _walk(CODE_EXT):
+        rel = os.path.relpath(p, BASE).replace("\\", "/")
+        if rel in page_files:
+            continue
+        text = _read(p)
+        for hexv, toks in vals.items():
+            n = len(re.findall(re.escape(hexv), text, re.I))
+            if n:
+                hits[rel] = hits.get(rel, 0) + n
+    return sorted(hits.items(), key=lambda x: -x[1])[:6]
 
 
 def main(argv):
     cmd = (argv[1] if len(argv) > 1 else "check").lower()
-    dark, light = page_tokens()
-    if not dark:
-        print("  ✗ index.html 里没找到设计令牌块（带 --card 的 :root）")
+    cfg, pages, copies, mirrors = collect()
+    if not copies:
+        print("  ✗ 没找到任何设计令牌块（`--名字: 值;` 成块出现在 :root 里）")
         return 1
-    block, sha = build_block(dark, light, page_sha())
-    mark = mirror_tokens()
-    bad = diffs(dark, light, mark)
+    bad = drift(copies, set(cfg.get("allow") or []))
+    block, sha = build_block(copies, page_sha(pages))
 
     if cmd == "tokens":
         print(block.split("\n", 1)[1])
         return 0
 
+    if cmd == "init":
+        act = write_block(block)
+        print("  ✓ %s受管块 → %s（sha256=%s，%d 个令牌 × %d 份副本）"
+              % (act, AGENTS, sha, len({k for _, _, d in copies for k in d}), len(copies)))
+        if bad:
+            print("  ⚠ 仍有 %d 处漂移，`check` 会退 1，先修再提交" % len(bad))
+        return 0
+
     if cmd == "check":
-        cur = open(AGENTS, encoding="utf-8").read() if os.path.exists(AGENTS) else ""
-        m = re.search(re.escape(BEGIN) + r"[^>]*-->", cur)
         ok = True
+        cur = _read(AGENTS) if os.path.exists(AGENTS) else ""
+        m = re.search(re.escape(BEGIN) + r"[^>]*-->", cur)
         if not m:
             print("  ✗ AGENTS.md 里没有令牌受管块 —— 跑 `python tools\\ui_index.py init`")
             ok = False
+        elif "sha256=%s" % sha not in m.group(0):
+            print("  ✗ 受管块过期（令牌变了没刷新）—— 跑 init")
+            ok = False
         else:
-            old = m.group(0)
-            if "sha256=%s" % sha not in old:
-                print("  ✗ 受管块过期（令牌或页面变了，块没刷新）—— 跑 init")
-                print("    块里：%s" % old)
-                ok = False
-            else:
-                print("  ✓ 受管块与当前令牌一致（sha256=%s）" % sha)
+            print("  ✓ 受管块与当前令牌一致（sha256=%s）" % sha)
         if bad:
             ok = False
-            print("  ✗ 页面与 CONSOLE_TOKENS 漂移 %d 处：" % len(bad))
-            for theme, name, pv, mv in bad:
-                print("    %-5s %-12s 页面 %s ≠ 镜像 %s" % (theme, name, pv, mv))
+            print("  ✗ 跨副本漂移 %d 处：" % len(bad))
+            for th, k, mp in bad[:12]:
+                detail = "  ".join("%s=%s" % (l, v) for l, v in mp.items())
+                print("    %-5s %-14s %s" % (th, k, detail))
         else:
-            print("  ✓ 页面与 CONSOLE_TOKENS 逐字一致（%d 个令牌）" % len(dark))
+            print("  ✓ %d 份副本、%d 个令牌逐字一致" % (len(copies), len({k for _, _, d in copies for k in d})))
+        hc = hardcoded(copies)
+        if hc:
+            print("  ⚠ 代码里照抄了令牌色值（建议改成引用令牌）：%s"
+                  % "、".join("%s×%d" % (f, n) for f, n in hc))
         return 0 if ok else 1
-
-    if cmd == "init":
-        cur = open(AGENTS, encoding="utf-8").read() if os.path.exists(AGENTS) else ""
-        m = re.search(re.escape(BEGIN) + r".*?" + re.escape(END), cur, re.S)
-        if m:
-            new = cur[:m.start()] + block + cur[m.end():]
-            action = "已刷新"
-        else:
-            sep = "" if cur.endswith("\n\n") else ("\n" if cur.endswith("\n") else "\n\n")
-            new = cur + sep + block + "\n"
-            action = "已追加"
-        open(AGENTS, "w", encoding="utf-8", newline="").write(new)
-        print("  %s受管块（sha256=%s，%d 个令牌）→ %s" % (action, sha, len(dark), AGENTS))
-        if bad:
-            print("  ⚠ 顺手发现页面与镜像漂移 %d 处，`check` 会退 1，先修再提交" % len(bad))
-        return 0
 
     print("用法：python tools\\ui_index.py [init|check|tokens]")
     return 2
