@@ -4991,8 +4991,8 @@ def _balloon_rects(w=None, h=None, total=10, idx=0, thumb=True):
 CONSOLE_TOKENS = {
     "dark": {
         "card": "#20252d", "card2": "#262d37", "line": "#303844", "line2": "#3e4856",
-        "txt": "#e7ebf1", "txt2": "#a3aebe", "txt3": "#76818f",
-        "ok": "#3ecf8e", "warn": "#f0b429", "danger": "#f2555a", "info": "#4f8cff",
+        "txt": "#e7ebf1", "txt2": "#a3aebe", "txt3": "#8b95a3",
+        "ok": "#3ecf8e", "warn": "#f0b429", "danger": "#ff6b70", "info": "#4f8cff",
         "accent": "#ef6a3a", "accent_ink": "#2a0f05",
         # 来源标签：hsl(var(--sh) var(--src-s) var(--src-l))，描边用 --src-b，底色带透明度 --src-bg
         "src_s": 50, "src_l": 70, "src_b": 36, "src_a": 0.12,
