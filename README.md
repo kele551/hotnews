@@ -70,17 +70,15 @@
 
 上：托盘气泡实拍——半透明卡压在桌面壁纸上，标题、来源、配图与「打开原文」都在卡内，字体按老版口径定，点击卡片直达原文。
 
-## 气泡出场动效方案（六选一）
+## 气泡出场动效（已选定：内容分层入场）
 
-六套候选出场动效，按渲染用的真实卡片尺寸 680×345 循环播放，参数全部取自公开规格：Windows Fluent Motion（Direct / Strong Entrance）、Sonner 的 toast 入场与堆叠、Apple WWDC23《Animate with springs》、Material 3 Expressive 动效系统。
+出场不是整块卡片硬弹出来：卡片先到位，标题、一句话、来源与元信息各自稍后入场，各走各的弹簧、起点与终点错开——按 Apple WWDC23《Animate with springs》的多属性分层入场做法。
 
 <p align="center">
-<img alt="气泡出场动效方案对比（六套）" src="assets/motion-plans.jpg" width="820">
+<img alt="气泡出场动效（内容分层入场）" src="assets/balloon-entrance-d.jpg" width="760">
 </p>
 
-<p align="center"><sub>A 系统原生浮出　·　B 三段弹性强入场　·　C 上滑轻缩放　·　D 内容分层入场　·　E M3 表达性弹簧　·　F 侧滑 + 光扫揭示</sub></p>
-
-图里是六个方案的静态对比，动作是循环播放的；下载 [`docs/motion-plans.html`](docs/motion-plans.html) 用浏览器打开，可逐套看动效、点选方案、对照位移/缩放/透明度/曲线/总时长参数（单文件，无外部依赖）。
+时序：卡片上滑 14px + 淡入 180ms；标题下压 8px + 淡入 760ms 弹簧；一句话 +80ms；来源 140ms；元信息 220ms。卡片位移沿用 Windows Fluent Motion 的短时长口径，进场不用 ease-in。
 
 ## 这一版和旧版有什么不一样
 
