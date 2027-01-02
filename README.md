@@ -1,5 +1,7 @@
 <div align="center">
 <img src="assets/icon.png" alt="hotnews" height="120" width="120">
+<img alt="Downloads" height="30" src="https://img.shields.io/github/downloads/kele551/hotnews/total?style=flat-square&label=downloads&color=blue">
+<img alt="浏览量" height="30" src="https://hits.sh/github.com/kele551/hotnews.svg?label=%E6%B5%8F%E8%A7%88%E9%87%8F&color=2563eb&style=flat-square">
 
 <h1>hotnews · 热点新闻检索</h1>
 
