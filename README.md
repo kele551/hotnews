@@ -1,7 +1,7 @@
 <div align="center">
 <img src="assets/icon.png" alt="hotnews" height="120" width="120">
-<img alt="Downloads" height="30" src="https://img.shields.io/github/downloads/kele551/hotnews/total?style=flat-square&label=downloads&color=blue">
-<img alt="浏览量" height="30" src="https://hits.sh/github.com/kele551/hotnews.svg?label=%E6%B5%8F%E8%A7%88%E9%87%8F&color=2563eb&style=flat-square">
+<a href="https://github.com/kele551/hotnews/releases" title="点击去下载（GitHub 发行版 · 实时）"><img alt="Downloads" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fkele551-badge.kele551.workers.dev%2F%3Frepo%3Dhotnews%26kind%3Ddownloads&style=flat-square" height="30"></a>
+<a href="https://github.com/kele551/hotnews" title="浏览量 · GitHub 访问计数 · 实时"><img alt="浏览量" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fkele551-badge.kele551.workers.dev%2F%3Frepo%3Dhotnews%26kind%3Dviews&style=flat-square" height="30"></a>
 
 <h1>hotnews · 热点新闻检索</h1>
 
