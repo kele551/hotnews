@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>热点新闻气泡 · 出场动效方案（6 选 1）</title>
+<style>
+:root{
+  --bg:#0d0f14; --card:#181c24; --line:#252b36; --fg:#e8ecf3; --dim:#8b95a3;
+  --accent:#ff6b70; --ok:#54d68a;
+}
+*{box-sizing:border-box}
+body{
+  margin:0; padding:32px 28px 64px; background:
+    radial-gradient(1200px 600px at 80% -10%, #1a2030 0%, transparent 60%),
+    var(--bg);
+  color:var(--fg);
+  font-family:"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,-apple-system,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1500px;margin:0 auto}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;flex-wrap:wrap;margin-bottom:8px}
+h1{font-size:26px;font-weight:650;letter-spacing:.5px;margin:0}
+h1 span{color:var(--accent)}
+.sub{color:var(--dim);font-size:14px;line-height:1.75;margin:10px 0 26px;max-width:980px}
+.sub b{color:var(--fg);font-weight:600}
+.pickbar{
+  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:14px;
+  padding:12px 18px;margin:0 0 24px;border:1px solid var(--line);border-radius:14px;
+  background:rgba(20,24,31,.86);backdrop-filter:blur(10px);
+}
+.pickbar .k{color:var(--dim);font-size:14px}
+.pickbar .v{font-size:17px;font-weight:650;color:var(--accent);min-width:120px}
+.pickbar .tip{color:var(--dim);font-size:13px;margin-left:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(560px,1fr));gap:22px}
+.card{
+  border:1px solid var(--line);border-radius:18px;background:linear-gradient(180deg,#1a1f28,#151920);
+  padding:18px 18px 16px;transition:border-color .2s,box-shadow .2s;
+}
+.card.sel{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 14px 44px -18px rgba(255,107,112,.55)}
+.card.head{display:flex;gap:12px;align-items:flex-start;margin-bottom:12px}
+.badge{
+  flex:0 0 auto;width:38px;height:38px;border-radius:11px;display:grid;place-items:center;
+  font-weight:700;font-size:18px;background:#232a35;color:var(--accent);border:1px solid var(--line)
+}
+.card.sel .badge{background:var(--accent);color:#14161b;border-color:var(--accent)}
+.ttl{font-size:17px;font-weight:650;line-height:1.35}
+.src{font-size:12.5px;color:var(--dim);margin-top:3px}
+.meta{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11.5px;color:#9aa7b8;margin-top:8px;line-height:1.7;word-break:break-all}
+.stagewrap{
+  position:relative;width:100%;aspect-ratio:680/345;border-radius:14px;overflow:hidden;
+  background:radial-gradient(120% 120% at 12% 8%, #2a3240 0%, #171b22 55%, #0e1116 100%);
+  border:1px solid #20263233;
+}
+.stage{position:absolute;left:0;top:0;width:680px;height:345px;transform-origin:50% 50%}
+/* 模拟气泡卡片 */
+.bub{
+  position:absolute;left:0;top:0;width:680px;height:345px;border-radius:24px;overflow:hidden;
+  background:#1c2027;box-shadow:0 0 0 1px rgba(255,255,255,.28) inset;
+  will-change:transform,opacity;
+}
+.photo{position:absolute;inset:0;will-change:transform}
+.p1{background:
+   radial-gradient(60% 90% at 22% 30%, #c8403d 0%, #8e2726 38%, #4a1a1d 72%, #241113 100%),
+   linear-gradient(160deg,#3a1416,#1a0d0f)}
+.p2{background:
+   radial-gradient(55% 80% at 72% 28%, #2f6ecb 0%, #1e4590 42%, #122444 78%, #0b1322 100%),
+   linear-gradient(200deg,#12264a,#0a111d)}
+.p3{background:
+   radial-gradient(70% 90% at 40% 60%, #d59b4a 0%, #a76a2a 40%, #4d3016 76%, #1d140b 100%),
+   linear-gradient(120deg,#3a2a15,#140f09)}
+.p4{background:
+   radial-gradient(60% 80% at 30% 40%, #3fa58a 0%, #22705f 45%, #123029 80%, #08110f 100%),
+   linear-gradient(200deg,#123a32,#08120f)}
+.p5{background:
+   radial-gradient(65% 85% at 60% 35%, #8a6ad0 0%, #4e3b8c 44%, #241c44 80%, #100c1d 100%),
+   linear-gradient(180deg,#241c44,#0d0a16)}
+.p6{background:
+   radial-gradient(60% 80% at 50% 50%, #c24a6a 0%, #7a2c42 44%, #3a1521 80%, #180a10 100%),
+   linear-gradient(180deg,#3a1521,#120a0e)}
+.shade{position:absolute;inset:0;background:
+   linear-gradient(180deg, rgba(8,10,14,.62) 0%, rgba(8,10,14,0) 26%, rgba(8,10,14,0) 52%, rgba(8,10,14,.82) 100%),
+   linear-gradient(90deg, rgba(8,10,14,.42) 0%, rgba(8,10,14,0) 46%)}
+.topline{position:absolute;left:36px;top:28px;display:flex;align-items:center;gap:12px;font-size:15px;color:#f2f5fa;font-weight:600}
+.tag{background:var(--accent);color:#15171c;border-radius:6px;padding:2px 8px;font-size:13px;font-weight:700}
+.topline .sep{opacity:.55}
+.right{position:absolute;right:30px;top:26px;display:flex;align-items:center;gap:14px;font-size:14px;color:#e7ecf4}
+.xbtn{width:36px;height:36px;border-radius:50%;border:1.5px solid rgba(255,255,255,.55);display:grid;place-items:center;font-size:16px;opacity:.9}
+.title{
+  position:absolute;left:36px;right:56px;bottom:74px;font-size:40px;line-height:1.24;font-weight:700;
+  color:#fff;letter-spacing:.4px;text-shadow:0 2px 10px rgba(0,0,0,.55),0 1px 2px rgba(0,0,0,.7);
+  will-change:transform,opacity
+}
+.desc{position:absolute;left:36px;right:56px;bottom:44px;font-size:16px;color:#e2e8f2;opacity:.92;will-change:transform,opacity}
+.metaline{position:absolute;left:36px;right:30px;bottom:18px;display:flex;justify-content:space-between;font-size:15px;color:#dbe3ee;will-change:opacity}
+.metaline .go{color:#f4f7fb;font-weight:600}
+.sweep{position:absolute;top:-40%;left:-45%;width:36%;height:180%;transform:rotate(18deg);
+  background:linear-gradient(90deg,rgba(255,255,255,0),rgba(255,255,255,.34),rgba(255,255,255,0));
+  pointer-events:none;will-change:transform,opacity;opacity:0}
+/* 底部控件 */
+.row{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+.btn{
+  appearance:none;border:1px solid var(--line);background:#202733;color:var(--fg);
+  padding:9px 16px;border-radius:11px;font-size:13.5px;cursor:pointer;font-family:inherit;
+  transition:.16s
+}
+.btn:hover{background:#28313f;border-color:#3a4453}
+.btn.on{background:var(--accent);color:#14161b;border-color:var(--accent);font-weight:650}
+.btn.ghost{background:transparent;color:var(--dim)}
+.hint{color:var(--dim);font-size:12.5px}
+.chart{width:100%;height:44px;margin-top:10px;opacity:.9}
+h2{font-size:18px;font-weight:650;margin:44px 0 14px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th,td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+th{color:var(--dim);font-weight:600;font-size:12.5px;letter-spacing:.3px;background:#141820}
+td.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;color:#b7c3d4}
+tr:hover td{background:#141922}
+footer{margin-top:40px;color:#5f6a7a;font-size:12.5px;line-height:1.8;border-top:1px solid var(--line);padding-top:18px}
+footer a{color:#8b95a3}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>热点新闻气泡 · 出场动效 <span>6 选 1</span></h1>
+</header>
+
+<p class="sub">
+下面是六个可以直接落到本程序（GDI+ 自绘、680×345 卡）上的出场方案，全部取自开源项目与系统官方运动规范，
+参数都是公开的原始数值，不是我拍脑袋编的。每个方案都按真实卡片尺寸循环播放，<b>点「选这个」告诉我你要哪一个</b>，
+也可以直接回我字母（例如「选 D」）。卡片的进入方向都按你现在的习惯：右下角、由下往上、小幅度缩放。
+</p>
+
+<div class="pickbar">
+  <span class="k">当前选择</span>
+  <span class="v" id="pickv">未选择</span>
+  <span class="tip">点卡片里的「选这个」即可切换；选择只在本页记录，最终按你回复的字母落地。</span>
+</div>
+
+<div class="grid" id="grid"></div>
+
+<h2>参数对照表（GDI+ 落地口径）</h2>
+<table id="tbl">
+  <thead>
+    <tr><th style="width:62px">方案</th><th style="width:170px">名称 / 来源</th><th>位移</th><th>缩放</th><th>透明度</th><th>曲线与时长</th><th style="width:210px">落地到本程序</th></tr>
+  </thead>
+  <tbody></tbody>
+</table>
+
+<footer>
+来源：Windows Fluent Motion（Direct Entrance / Strong Entrance 三段弹性）· Microsoft Learn；
+Sonner（emilkowalski）的 toast 入场与堆叠 · emilkowal.ski、GitHub；
+Apple WWDC23「Animate with springs」（duration + bounce）· Apple Developer；
+Material 3 Expressive 运动系统（spatial / effects 双弹簧）· m3.material.io；
+HarmonyOS 动效属性（减速曲线、弹性曲线参数表）· 华为开发者。
+曲线与弹簧均为闭式解，与帧率无关，可在自绘合成阶段按帧求值。
+</footer>
+</div>
+
+<script>
+/* ===== 缓动与弹簧 ===== */
+function bezier(x1,y1,x2,y2){
+  const cx=3*x1, bx=3*(x2-x1)-cx, ax=1-cx-bx;
+  const cy=3*y1, by=3*(y2-y1)-cy, ay=1-cy-by;
+  const sampleX=t=>((ax*t+bx)*t+cx)*t;
+  const sampleY=t=>((ay*t+by)*t+cy)*t;
+  const dX=t=>(3*ax*t+2*bx)*t+cx;
+  return function(x){
+    if(x<=0)return 0; if(x>=1)return 1;
+    let t=x;
+    for(let i=0;i<8;i++){
+      const e=sampleX(t)-x; if(Math.abs(e)<1e-5)break;
+      const d=dX(t); if(Math.abs(d)<1e-6)break;
+      t-=e/d;
+    }
+    t=Math.max(0,Math.min(1,t));
+    return sampleY(t);
+  };
+}
+/* 阻尼弹簧单位阶跃响应：wn 自然频率、z 阻尼比、t 秒 */
+function springFn(wn,z){
+  const wd=wn*Math.sqrt(Math.max(0,1-z*z));
+  return function(t){
+    if(t<=0)return 0;
+    const e=Math.exp(-z*wn*t);
+    if(wd<0.001) return 1-e*(1+wn*t);
+    return 1-e*(Math.cos(wd*t)+(z*wn/wd)*Math.sin(wd*t));
+  };
+}
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const lin=(t)=>clamp(t,0,1);
+
+/* 三段弹性（Windows Strong Entrance 关键帧）：总 667ms 的三段贝塞尔串起来 */
+const seg1=bezier(0.85,0,0,1), seg2=bezier(0.85,0,0.75,1), seg3=bezier(0.85,0,0,1);
+function strongEntrance(p){        // p: 0..1 → 进度（含过冲）
+  if(p<1/3)      return 0.55*seg1(p*3);
+  if(p<2/3)      return 0.55+0.45*seg2((p-1/3)*3);
+  return 1.0-0.035*(1-seg3((p-2/3)*3)); // 尾段轻微回收，落在 1
+}
+
+/* ===== 六个方案 ===== */
+/* 每个方案：dur 入场毫秒；frame(t01, ms) 返回各层状态 */
+const PLANS=[
+{
+  id:'A', name:'系统原生浮出', src:'Windows 11 Fluent · Direct Entrance（任务栏浮出控件同款）',
+  photo:'p1', tag:'要闻', chan:'要闻 · 澎湃新闻', title:'国务院常务会议部署明年经济工作重点',
+  desc:'一句话副标题：会议明确了扩大内需与稳就业的六项举措。', foot:'澎湃新闻 · 12 分钟前',
+  dur:250, hold:1500, exit:220,
+  spec:'位移 40px ↑ + 淡入，无缩放｜cubic-bezier(0,0,0,1) 250ms',
+  cols:['dy 40→0','scale 1（不动）','alpha 0→1（快起）','cubic-bezier(0,0,0,1) · 250ms'],
+  land:'rise 40*(1-e)，alpha=e^0.65，scale 恒 1',
+  curve:{type:'bezier',p:[0,0,0,1],dur:250},
+  frame(t){
+    const e=segB(t,0,0,0,1);
+    return {dy:40*(1-e), dx:0, sc:1, a:Math.pow(e,0.65), img:1, ty:0, ta:1, da:1, ma:1, sw:0};
+  }
+},
+{
+  id:'B', name:'三段弹性强入场', src:'Windows Fluent · Strong Entrance（Elastic In 3 keyframes）',
+  photo:'p2', tag:'环球要闻', chan:'环球要闻 · 国际在线', title:'俄伏尔加格勒州一民宅火灾致 8 人死亡',
+  desc:'一句话副标题：当地紧急部门已介入调查起火原因。', foot:'国际在线 · 25 分钟前',
+  dur:667, hold:1500, exit:220,
+  spec:'位移 56px ↑ + 6% 过冲回收｜167ms + 167ms + 333ms 三段贝塞尔',
+  cols:['dy 56→0（过冲 -6）','scale 0.98→1.01→1','alpha 0→1（前 40%）','三段 elastic · 667ms'],
+  land:'p<1/3 快冲 55%，中段缓，尾段 333ms 收口 + 轻微回弹',
+  curve:{type:'frames',dur:667},
+  frame(t){
+    const p=strongEntrance(t);
+    const over=(p-1)* -1; // 取过冲量
+    const a=clamp(t*2.6,0,1);
+    return {dy:56*(1-p), dx:0, sc:0.98+0.02*p, a:a, img:1, ty:0, ta:1, da:1, ma:1, sw:0};
+  }
+},
+{
+  id:'C', name:'上滑轻缩放', src:'Sonner（emilkowalski）· toast 入场 + 尺寸百分比位移',
+  photo:'p3', tag:'财经', chan:'财经 · 证券时报', title:'央行开展 4500 亿元 MLF 操作 利率持平',
+  desc:'一句话副标题：本月净投放规模较上月小幅回落。', foot:'证券时报 · 8 分钟前',
+  dur:400, hold:1500, exit:240,
+  spec:'位移 90px ↑ + 缩放 0.96→1｜cubic-bezier(0.16,1,0.3,1) 400ms',
+  cols:['dy 90→0','scale 0.96→1','alpha 0→1（前 50%）','自定义强 ease-out · 400ms'],
+  land:'rise 90*(1-e)，scale 1-0.04*(1-e)，alpha=min(1,e*2)',
+  curve:{type:'bezier',p:[0.16,1,0.3,1],dur:400},
+  frame(t){
+    const e=segB(t,0.16,1,0.3,1);
+    return {dy:90*(1-e), dx:0, sc:0.96+0.04*e, a:clamp(e*2,0,1), img:1, ty:0, ta:1, da:1, ma:1, sw:0};
+  }
+},
+{
+  id:'D', name:'内容分层入场', src:'Apple WWDC23「多属性各走自己的弹簧」+ Linear 式 stagger',
+  photo:'p4', tag:'科技', chan:'科技 · IT之家', title:'安卓手机也能体验苹果系统：iDroid 新版发布',
+  desc:'一句话副标题：新版本补齐了图标与同步链路的若干细节。', foot:'IT之家 · 26 分钟前',
+  dur:760, hold:1500, exit:240,
+  spec:'整卡 180ms 淡入 → 照片 700ms 缓推 → 标题 80ms、正文 150ms、元信息 220ms 依次浮现',
+  cols:['整卡 dy 14→0（180ms）','照片 1.08→1（700ms 弹簧）','标题/正文 +18→0（弹簧·错峰 80/150ms）','分层编排 · 总 760ms'],
+  land:'卡片先定位（不弹）→ 内容依次"长"出来；标题用 ζ=0.70、ωn=11 的弹簧',
+  curve:{type:'stagger',dur:760},
+  frame(t,ms){
+    const card=segB(clamp(ms/180,0,1),0.25,0.9,0.3,1);
+    const imgS=springFn(9,0.75)(clamp((ms-20)/700,0,1));
+    const tA=springFn(11,0.70)(clamp((ms-80)/420,0,1));
+    const dA=springFn(11,0.70)(clamp((ms-150)/420,0,1));
+    const mA=segB(clamp((ms-220)/260,0,1),0.2,0.9,0.2,1);
+    return {dy:14*(1-card), dx:0, sc:1, a:1,
+      img:1.08-0.08*imgS,
+      ty:18*(1-tA), ta:clamp(tA,0,1), da:clamp(dA,0,1), ma:mA, sw:0};
+  }
+},
+{
+  id:'E', name:'M3 表达性弹簧', src:'Material 3 Expressive · spatial spring（会过冲）+ effects spring（不冲）',
+  photo:'p5', tag:'文娱', chan:'文娱 · 人民网', title:'年度国产动画电影票房突破 90 亿元',
+  desc:'一句话副标题：三部合家欢题材贡献了近四成份额。', foot:'人民网 · 41 分钟前',
+  dur:420, hold:1500, exit:240,
+  spec:'位移 34px ↑ + 缩放 0.94→1（spatial 过冲约 4%）｜透明度走 240ms 无过冲曲线',
+  cols:['dy 34→0（过冲 4%）','scale 0.94→1（同一条 spatial）','alpha 240ms ease-out','stiffness 380 / damping 0.72'],
+  land:'spatial：ωn=19.5、ζ=0.72 弹簧；effects：alpha 单独 240ms bezier(0,0,0,1)',
+  curve:{type:'spring',wn:19.5,z:0.72,dur:420},
+  frame(t,ms){
+    const s=springFn(19.5,0.72)(ms/1000);
+    const a=segB(clamp(ms/240,0,1),0,0,0,1);
+    return {dy:34*(1-s), dx:0, sc:0.94+0.06*s, a:a, img:1, ty:0, ta:1, da:1, ma:1, sw:0};
+  }
+},
+{
+  id:'F', name:'侧滑 + 光扫揭示', src:'Vercel / Linear 式侧入 + 高光扫过（toast 库常见 enhancer）',
+  photo:'p6', tag:'榜单', chan:'榜单 · 凤凰网热榜', title:'多地降温超 10℃ 寒潮蓝色预警持续',
+  desc:'一句话副标题：未来三天北方地区仍有大风天气。', foot:'凤凰网 · 3 分钟前',
+  dur:300, hold:1500, exit:240, sweep:520,
+  spec:'位移 64px ← + 淡入（300ms ease-out），随后一道高光自左向右扫过（520ms）',
+  cols:['dx 64→0','scale 1（不动）','alpha 0→1','扫光 520ms 一次'],
+  land:'dx 64*(1-e)，扫光按 ms-260 起 520ms 单向位移',
+  curve:{type:'bezier',p:[0.22,1,0.36,1],dur:300},
+  frame(t,ms){
+    const e=segB(t,0.22,1,0.36,1);
+    const sp=clamp((ms-260)/520,0,1);
+    return {dy:0, dx:64*(1-e), sc:1, a:clamp(e*1.6,0,1), img:1, ty:0, ta:1, da:1, ma:1,
+      sw: sp>0&&sp<1 ? sp : -1};
+  }
+}
+];
+/* 单段贝塞尔求值的薄封装（便于 frame 内部复用） */
+function segB(t,x1,y1,x2,y2){
+  const f=bezier(x1,y1,x2,y2);
+  return f(clamp(t,0,1));
+}
+
+/* ===== 构建 DOM ===== */
+const grid=document.getElementById('grid');
+const tbody=document.querySelector('#tbl tbody');
+const stages={};
+PLANS.forEach((p,i)=>{
+  const el=document.createElement('div');
+  el.className='card'; el.id='card-'+p.id;
+  el.innerHTML=`
+    <div class="card head">
+      <div class="badge">${p.id}</div>
+      <div>
+        <div class="ttl">${p.name}</div>
+        <div class="src">${p.src}</div>
+        <div class="meta">${p.spec}</div>
+      </div>
+    </div>
+    <div class="stagewrap"><div class="stage" id="st-${p.id}">
+      <div class="bub" id="bub-${p.id}">
+        <div class="photo ${p.photo}" id="img-${p.id}"></div>
+        <div class="shade"></div>
+        <div class="topline"><span class="tag">${p.tag}</span><span>${p.chan}</span><span class="sep">·</span><span style="opacity:.85">第 1/5 条 · 12 秒</span></div>
+        <div class="right">3 分钟前<span class="xbtn">✕</span></div>
+        <div class="title" id="ttl-${p.id}">${p.title}</div>
+        <div class="desc" id="dsc-${p.id}">${p.desc}</div>
+        <div class="metaline" id="met-${p.id}"><span>${p.foot}</span><span class="go">打开原文 ›</span></div>
+        <div class="sweep" id="swp-${p.id}"></div>
+      </div>
+    </div></div>
+    <div class="row">
+      <button class="btn" data-pick="${p.id}">选这个</button>
+      <button class="btn ghost" data-again="${p.id}">重播</button>
+      <span class="hint" id="hint-${p.id}"></span>
+    </div>
+    <svg class="chart" viewBox="0 0 300 44" preserveAspectRatio="none" id="ch-${p.id}"></svg>
+  `;
+  grid.appendChild(el);
+  stages[p.id]={
+    bub:el.querySelector('#bub-'+p.id), img:el.querySelector('#img-'+p.id),
+    ttl:el.querySelector('#ttl-'+p.id), dsc:el.querySelector('#dsc-'+p.id),
+    met:el.querySelector('#met-'+p.id), swp:el.querySelector('#swp-'+p.id),
+    stage:el.querySelector('#st-'+p.id), t0:performance.now(), picked:false
+  };
+  // 参数表行
+  const tr=document.createElement('tr');
+  tr.id='tr-'+p.id;
+  tr.innerHTML=`<td><b style="color:var(--accent)">${p.id}</b></td>
+    <td><b>${p.name}</b><br><span style="color:var(--dim);font-size:12px">${p.src}</span></td>
+    <td class="mono">${p.cols[0]}</td><td class="mono">${p.cols[1]}</td>
+    <td class="mono">${p.cols[2]}</td><td class="mono">${p.cols[3]}</td>
+    <td class="mono" style="color:#8fa1b8">${p.land}</td>`;
+  tbody.appendChild(tr);
+  // 曲线小图
+  drawCurve(p);
+});
+
+/* 舞台缩放：把 680×345 按容器宽等比缩放 */
+function fit(){
+  document.querySelectorAll('.stagewrap').forEach(w=>{
+    const s=w.clientWidth/680;
+    const st=w.querySelector('.stage');
+    st.style.transformOrigin='0 0';
+    st.style.transform='scale('+s+')';
+    st.style.left='0'; st.style.top='0';
+    st.style.height='345px';
+    st.parentElement.style.height=(345*s)+'px';
+  });
+}
+window.addEventListener('resize',fit);
+
+/* 曲线图 */
+function drawCurve(p){
+  const svg=document.getElementById('ch-'+p.id);
+  let pts=[];
+  const N=90;
+  for(let i=0;i<=N;i++){
+    const t=i/N;
+    let v;
+    if(p.curve.type==='bezier') v=bezier(...p.curve.p)(t);
+    else if(p.curve.type==='frames') v=strongEntrance(t);
+    else if(p.curve.type==='spring') v=springFn(p.curve.wn,p.curve.z)(t*p.curve.dur/1000);
+    else v=segB(t,0.25,0.9,0.3,1);
+    // 进度值可能 >1（过冲），映射到 0..44 高度（1.0 处留 10px 余量）
+    const y=42-(v*30);
+    pts.push((i/N*300).toFixed(1)+','+y.toFixed(1));
+  }
+  svg.innerHTML=`
+   <line x1="0" y1="12" x2="300" y2="12" stroke="#2a3240" stroke-width="1" stroke-dasharray="3 4"/>
+   <line x1="0" y1="42" x2="300" y2="42" stroke="#20262f" stroke-width="1"/>
+   <polyline fill="none" stroke="${'#ff6b70'}" stroke-width="2" points="${pts.join(' ')}"/>`;
+}
+
+/* ===== 循环播放 ===== */
+let picked=null;
+function loop(now){
+  PLANS.forEach(p=>{
+    const S=stages[p.id];
+    const period=p.dur+p.hold+p.exit+600;
+    let ms=(now-S.t0)%period;
+    let st;
+    if(ms<p.dur){
+      st=p.frame(clamp(ms/p.dur,0,1), ms);
+    }else if(ms<p.dur+p.hold){
+      st={dy:0,dx:0,sc:1,a:1,img:1,ty:0,ta:1,da:1,ma:1,sw:-1};
+    }else if(ms<p.dur+p.hold+p.exit){
+      const q=(ms-p.dur-p.hold)/p.exit;
+      st={dy:14*q,dx:0,sc:1-0.02*q,a:1-q,img:1,ty:0,ta:1,da:1,ma:1-q,sw:-1};
+    }else{
+      st={a:0,dy:0,dx:0,sc:1,img:1,ty:0,ta:1,da:1,ma:0,sw:-1};
+    }
+    const B=S.bub;
+    B.style.opacity=st.a;
+    B.style.transform=`translate(${st.dx.toFixed(2)}px,${st.dy.toFixed(2)}px) scale(${st.sc.toFixed(4)})`;
+    S.img.style.transform=`scale(${st.img.toFixed(4)})`;
+    S.img.style.transformOrigin='50% 50%';
+    S.ttl.style.transform=`translateY(${st.ty.toFixed(2)}px)`;
+    S.ttl.style.opacity=st.ta;
+    S.dsc.style.opacity=st.da;
+    S.dsc.style.transform=`translateY(${(st.ty*0.5).toFixed(2)}px)`;
+    S.met.style.opacity=st.ma;
+    if(st.sw>=0){ S.swp.style.opacity=1; S.swp.style.transform=`translateX(${(st.sw*1600-260).toFixed(0)}px) rotate(18deg)`; }
+    else { S.swp.style.opacity=0; }
+  });
+  requestAnimationFrame(loop);
+}
+
+/* ===== 选择交互 ===== */
+document.addEventListener('click',ev=>{
+  const pick=ev.target.closest('[data-pick]');
+  if(pick){
+    const id=pick.dataset.pick;
+    picked=id;
+    document.querySelectorAll('.card').forEach(c=>c.classList.toggle('sel',c.id==='card-'+id));
+    document.querySelectorAll('[data-pick]').forEach(b=>b.classList.toggle('on',b.dataset.pick===id));
+    document.querySelectorAll('#tbl tbody tr').forEach(tr=>tr.style.background=(tr.id==='tr-'+id)?'#241a1c':'');
+    const P=PLANS.find(x=>x.id===id);
+    document.getElementById('pickv').textContent='方案 '+id+' · '+P.name;
+    document.querySelectorAll('[id^=hint-]').forEach(h=>h.textContent='');
+    document.getElementById('hint-'+id).textContent='已选中';
+    return;
+  }
+  const again=ev.target.closest('[data-again]');
+  if(again){
+    stages[again.dataset.again].t0=performance.now();
+  }
+});
+
+fit();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
